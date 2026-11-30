@@ -669,7 +669,8 @@ async function viewSetup() {
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     sw('keepRecordings', c.keepRecordings, 'לשמור את הקלטות השאלות', 'נשמרות בימות המשיח בתיקייה aiq, ואפשר לשמוע אותן בלשונית שיחות. כבוי: נמחקות מיד אחרי השליחה ל-Gemini') +
-    sw('musicEnabled', c.musicEnabled, 'יצירת מוזיקה', 'מתקשר יכול לבקש קטע מוזיקה (בלי שירה). נוצר ברקע בערך דקה, ואפשר לשמוע אותו בשיחה') +
+    sw('musicEnabled', c.musicEnabled, 'יצירת מוזיקה', 'מתקשר יכול לבקש קטע מוזיקה. נוצר ברקע בערך דקה, ואפשר לשמוע אותו בשיחה') +
+    '<label class="f">שירה במוזיקה<select name="musicVocals"><option value="male"' + (c.musicVocals !== 'none' ? ' selected' : '') + '>עם מילים, בשירת גברים בלבד</option><option value="none"' + (c.musicVocals === 'none' ? ' selected' : '') + '>בלי שירה</option></select></label>' +
     '<label class="f">קטעי מוזיקה לטלפון ביום<input name="musicPerDay" type="number" min="0" max="100" value="' + c.musicPerDay + '"></label>' +
     sw('webSearch', c.webSearch, 'חיפוש באינטרנט', 'ה-AI יכול לבדוק באינטרנט (Google Search): מזג אוויר, חדשות, שעות פתיחה. החיפוש עולה בנפרד ב-Gemini מעבר למכסה החינמית') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
@@ -749,7 +750,7 @@ async function viewSetup() {
     try {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
-        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), musicEnabled: f.has('musicEnabled'), musicPerDay: f.get('musicPerDay'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), musicEnabled: f.has('musicEnabled'), musicPerDay: f.get('musicPerDay'), musicVocals: f.get('musicVocals'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
 voice: f.get('voice'), ttsVoice: f.get('ttsVoice'), ttsModel: String(f.get('ttsModel') || '').trim(),
                 ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });
