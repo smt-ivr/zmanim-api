@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { extIni, handleAdmin } from '../src/admin.js';
 import { DEFAULTS, getKey, init, putSetting } from '../src/data.js';
 import { shorten } from '../src/gemini.js';
-import { adminFunctions } from '../src/tools.js';
+import { adminFunctions, callFunctions } from '../src/tools.js';
 import { handleIvr, tts } from '../src/ivr.js';
 import { D1Shim } from './d1-shim.mjs';
 
@@ -331,4 +331,17 @@ test('the caller hears an earlier recording of theirs, and gets music made in th
   assert.equal(media.path, '/aiq/m_1');
   script = [{ functionCall: { name: 'play_file', args: { type: 'music', id: media.id } } }, { text: 'הנה המוזיקה.' }];
   assert.match(await call(env, { ...base, ApiCallId: 'm2', q1: 'תשמיע' }, f), /f-\/aiq\/m_1\./);
+});
+
+test('every function declaration is well formed (each parameter has a name and a type)', () => {
+  const f = callFunctions({}, { cfg: { webSearch: true, musicEnabled: true }, admin: true, phone: 'x' });
+  for (const d of f.declarations) {
+    assert.match(d.name, /^[a-z_]+$/);
+    assert.equal(d.parameters.type, 'OBJECT');
+    for (const [k, v] of Object.entries(d.parameters.properties)) {
+      assert.match(k, /^[a-z_]+$/, `${d.name}: parameter name ${k}`);
+      assert.ok(['STRING', 'INTEGER', 'BOOLEAN', 'NUMBER'].includes(v.type), `${d.name}.${k}: type ${v.type}`);
+    }
+  }
+  assert.ok(f.declarations.find((d) => d.name === 'set_settings').parameters.properties.voice.enum.includes('gemini'));
 });
