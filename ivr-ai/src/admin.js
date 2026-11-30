@@ -4,7 +4,7 @@ import {
   all, cleanConfig, DEFAULTS, delSetting, first, geminiKey, getConfig, getKey, getPhone, getSetting, normalizePhone, nowSec,
   perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
-import { AiError, ask, systemText } from './gemini.js';
+import { AiError, ask, listModels, systemText } from './gemini.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const body = (req) => req.json().catch(() => ({}));
@@ -146,6 +146,12 @@ const ROUTES = [
     if (!/^[\x21-\x7e]{10,300}$/.test(key)) throw new HttpError(400, 'המפתח לא תקין: הדביקו את המפתח בלבד, בלי רווחים');
     await putSetting(env, 'gemini_key', key);
     return json({ ok: true, masked: mask(key) });
+  }],
+  ['GET', /^models$/, async (env, req, url, m, ctx) => {
+    try { return json(await listModels(await geminiKey(env), ctx.fetchImpl)); } catch (e) {
+      if (e instanceof AiError) throw new HttpError(502, e.message);
+      throw e;
+    }
   }],
   ['DELETE', /^gemini$/, async (env) => { await delSetting(env, 'gemini_key'); return json({ ok: true }); }],
 
