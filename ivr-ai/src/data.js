@@ -111,8 +111,8 @@ export const DEFAULTS = {
   lang: 'he-IL',
   greeting: 'שלום. אמרו את שאלתכם לאחר הצליל',
   nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל. לסיום ניתן לנתק',
-  holdMusic: 'default',   // while waiting for the answer: off | default (the system's hold music) | custom (holdName)
-  holdName: '',           // a hold-music name defined in Yemot
+  holdMusic: 'custom',    // while waiting for the answer: off | default (the system's hold music) | custom (holdName)
+  holdName: 'ztomao',     // a Yemot hold-music name (built-in: ztomao = צמאה, Vocal …, or one of the system's own)
   holdContinue: true,     // continue the music where it stopped, instead of from the start, on every question
 };
 
@@ -144,7 +144,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     greeting: text(c.greeting, 500, base.greeting),
     nextPrompt: text(c.nextPrompt, 500, base.nextPrompt),
     holdMusic: ['off', 'default', 'custom'].includes(c.holdMusic) ? c.holdMusic : base.holdMusic,
-    holdName: typeof c.holdName === 'string' ? c.holdName.replace(/[^\p{L}\p{N}_\- ]/gu, '').trim().slice(0, 60) : base.holdName,
+    holdName: typeof c.holdName === 'string' ? c.holdName.replace(/[^\p{L}\p{N}_+\-]/gu, '').slice(0, 60) : base.holdName,
     holdContinue: bool(c.holdContinue, base.holdContinue),
   };
 }

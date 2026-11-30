@@ -133,7 +133,8 @@ test('admin: wrong password, test endpoint, gemini key masking', async () => {
 });
 
 test('ext.ini includes the hold music', () => {
-  assert.match(extIni(DEFAULTS, 'k', 'https://x/talk'), /api_wait_answer_music_on_hold=yes\napi_wait_answer_music_on_hold_continue_all_sends=yes$/);
+  assert.match(extIni(DEFAULTS, 'k', 'https://x/talk'), /api_wait_answer_music_on_hold=yes\napi_wait_answer_music_on_hold_different=ztomao\napi_wait_answer_music_on_hold_continue_all_sends=yes$/);
+  assert.match(extIni({ ...DEFAULTS, holdMusic: 'default' }, 'k', 'l'), /on_hold=yes\napi_wait_answer_music_on_hold_continue/);
   assert.match(extIni({ ...DEFAULTS, holdMusic: 'custom', holdName: 'שקט1', holdContinue: false }, 'k', 'l'), /api_wait_answer_music_on_hold_different=שקט1$/);
   assert.doesNotMatch(extIni({ ...DEFAULTS, holdMusic: 'off' }, 'k', 'l'), /music/);
 });

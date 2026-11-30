@@ -593,6 +593,18 @@ async function viewTest() {
 }
 
 // ------------------------------------------------------------------ setup
+// Yemot's built-in hold-music names (any system), and the system's own default.
+const HOLD = [['ztomao', 'צמאה (מוזיקה בלבד)'], ['ztomao+patiach', 'צמאה עם "שיחתכם חשובה לנו"'], ['Vocal', 'מנגינה ווקאלית חב"ד'], ['Vocal_ani_maamin', 'אני מאמין (ווקאלי)'],
+  ['Vocal_torato_magen_lanu', 'תורתו מגן לנו (ווקאלי)'], ['TokerFM', 'טוקר FM'], ['Quiet', 'שקט (של ימות המשיח)']];
+function holdOptions(c) {
+  const sel = c.holdMusic === 'off' ? 'off' : c.holdMusic === 'default' ? 'default' : HOLD.some((h) => h[0] === c.holdName) ? c.holdName : 'other';
+  return [['default', 'המוזיקה בהמתנה של המערכת'], ...HOLD, ['other', 'מוזיקה אחרת לפי שם…'], ['off', 'בלי מוזיקה']]
+    .map(([v, t]) => '<option value="' + esc(v) + '"' + (v === sel ? ' selected' : '') + '>' + esc(t) + '</option>').join('');
+}
+function holdValue(v, other) {
+  if (v === 'off' || v === 'default') return { holdMusic: v };
+  return { holdMusic: 'custom', holdName: v === 'other' ? String(other || '').trim() : v };
+}
 async function viewSetup() {
   const [{ config: c }, g, s] = await Promise.all([api('config'), api('gemini'), api('setup')]);
   const link = location.origin + BASE + 'talk';
@@ -617,8 +629,8 @@ async function viewSetup() {
     '<label class="f">שקט שמסיים את השאלה (שניות)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
     '<label class="f">אורך שאלה מקסימלי (שניות)<input name="maxRecordSec" type="number" min="5" max="120" value="' + c.maxRecordSec + '"></label>' +
     '</div><div class="section-t">' + ic('today') + ' מוזיקה בהמתנה לתשובה</div><div class="grid2">' +
-    '<label class="f">מה שומעים בזמן ש-AI חושב<select name="holdMusic" id="hm">' + [['default', 'המוזיקה בהמתנה של המערכת'], ['custom', 'מוזיקה בהמתנה בשם מסוים'], ['off', 'שקט']].map(([v, t]) => '<option value="' + v + '"' + (c.holdMusic === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
-    '<label class="f" id="hnw"' + (c.holdMusic === 'custom' ? '' : ' hidden') + '>שם המוזיקה בהמתנה בימות המשיח<input name="holdName" maxlength="60" value="' + esc(c.holdName) + '"></label>' +
+    '<label class="f">מה שומעים בזמן ש-AI חושב<select name="hold" id="hm">' + holdOptions(c) + '</select></label>' +
+    '<label class="f" id="hnw"' + (c.holdMusic === 'custom' && !HOLD.some((h) => h[0] === c.holdName) ? '' : ' hidden') + '>שם המוזיקה בהמתנה בימות המשיח<input name="holdName" maxlength="60" dir="ltr" value="' + esc(c.holdMusic === 'custom' && !HOLD.some((h) => h[0] === c.holdName) ? c.holdName : '') + '"></label>' +
     sw('holdContinue', c.holdContinue, 'להמשיך מאיפה שנעצרה', 'בכל שאלה בשיחה המוזיקה ממשיכה, ולא מתחילה מההתחלה') +
     '</div><p class="hint">המוזיקה מוגדרת בשלוחה בימות המשיח. אחרי שינוי כאן מעתיקים שוב את ה-ext.ini שלמטה לשלוחה.</p>' +
     '</div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button></div></form>' +
@@ -655,7 +667,7 @@ async function viewSetup() {
     btn.disabled = false;
   };
   $('#mload').onclick = () => loadModels(false);
-  $('#hm').onchange = (e) => { $('#hnw').hidden = e.target.value !== 'custom'; };
+  $('#hm').onchange = (e) => { $('#hnw').hidden = e.target.value !== 'other'; };
   if (g.has_key) loadModels(true);
   $('#mf').onsubmit = async (e) => {
     e.preventDefault();
@@ -664,7 +676,7 @@ async function viewSetup() {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
         noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
-        holdMusic: f.get('holdMusic'), holdName: f.get('holdName') || '', holdContinue: f.has('holdContinue'),
+        ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });
       $('#ini').textContent = (await api('ini?link=' + encodeURIComponent(link))).ini;
       toast('נשמר');
