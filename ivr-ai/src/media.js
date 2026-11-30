@@ -16,6 +16,7 @@ export async function listFiles(env, phone) {
   ]);
   const when = (s) => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(s * 1000));
   return {
+    owner: phone, // whose files these are
     recordings: recs.map((r) => ({ type: 'recording', id: r.id, when: when(r.at), question: r.question })),
     music: media.map((m) => ({ type: 'music', id: m.id, when: when(m.at), prompt: m.prompt, status: { pending: 'בהכנה', ready: 'מוכן', error: `נכשל: ${m.error || ''}` }[m.status] || m.status })),
   };
