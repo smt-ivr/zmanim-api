@@ -44,7 +44,7 @@ export const DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        ...Object.fromEntries(Object.entries(SETTINGS_DECL())),
+        ...Object.fromEntries(SETTINGS_DECL()),
         instructions: { type: 'STRING', description: 'הנחיות ל-AI לכל המתקשרים' },
         instructions_mode: { type: 'STRING', enum: ['append', 'replace'] },
       },
