@@ -12,13 +12,13 @@ import { handleIvr } from './ivr.js';
 import { PAGE } from './ui.js';
 
 /** `sub` is the path after this project's prefix ('', '/', '/talk', '/api/login' …). */
-export async function handle(request, env, sub) {
+export async function handle(request, env, sub, ctx) {
   const url = new URL(request.url);
   if (sub === '') return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 301);
-  if (sub === '/talk') return handleIvr(request, env);
+  if (sub === '/talk') return handleIvr(request, env, { ctx });
   if (sub.startsWith('/api/')) {
     await init(env);
-    return handleAdmin(request, env, sub.slice(5));
+    return handleAdmin(request, env, sub.slice(5), { ctx });
   }
   if (sub === '/' || sub === '/index.html') {
     return new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' } });
@@ -28,8 +28,8 @@ export async function handle(request, env, sub) {
 
 /** Standalone Worker entry, for when this folder becomes its own project (served at the root). */
 export default {
-  fetch: (request, env) => {
+  fetch: (request, env, ctx) => {
     const path = new URL(request.url).pathname;
-    return handle(request, env, path === '/' ? '/' : path.replace(/\/$/, '') || '/');
+    return handle(request, env, path === '/' ? '/' : path.replace(/\/$/, '') || '/', ctx);
   },
 };

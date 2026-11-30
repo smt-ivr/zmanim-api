@@ -216,3 +216,30 @@ export async function searchWeb({ key, cfg, query, fetchImpl = fetch }) {
   const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
   return { text: text.slice(0, 3000) || 'לא נמצא מידע', tokens: data.usageMetadata?.totalTokenCount || 0 };
 }
+
+/** Music from a Google music model (Lyria). Returns { bytes, mime }. Instrumental only. */
+export async function makeMusic({ key, cfg, prompt, fetchImpl = fetch }) {
+  if (!key) throw new AiError('לא הוגדר מפתח Gemini');
+  let res;
+  try {
+    res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.musicModel) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: `${prompt}\n\nInstrumental only, no vocals, no singing.` }] }] }),
+      signal: AbortSignal.timeout(170000),
+    });
+  } catch (e) {
+    throw new AiError(e?.name === 'TimeoutError' ? 'יצירת המוזיקה לקחה יותר מדי זמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new AiError(`מוזיקה ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
+  const part = (data.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data);
+  if (!part) throw new AiError('המודל לא החזיר מוזיקה');
+  const mime = part.inlineData.mimeType || 'audio/wav';
+  const bin = atob(part.inlineData.data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  // raw PCM ("audio/L16;rate=…") gets a WAV header; mp3/wav are uploaded as they are (Yemot converts them)
+  if (/L16|pcm/i.test(mime)) return { bytes: wav(bytes, Number(/rate=(\d+)/.exec(mime)?.[1]) || 48000), mime: 'audio/wav' };
+  return { bytes, mime };
+}

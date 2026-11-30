@@ -221,7 +221,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call', 'list_my_files', 'play_file', 'create_music']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -290,4 +290,45 @@ test('the AI searches the web through a separate call, and can hang up; the admi
   const g = await a.run('get_settings', {});
   assert.equal(g.voice, 'gemini');
   assert.equal(g.web_search, false);
+});
+
+test('the caller hears an earlier recording of theirs, and gets music made in the background', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  await env.DB.prepare(`INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, at, rec) VALUES ('old', 'q1', '0505656565', 'שאלה ישנה', 'x', 'ok', 1, '/aiq/old_1.wav')`).run();
+  await env.DB.prepare(`INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, at, rec) VALUES ('other', 'q1', '0501111000', 'של אחר', 'x', 'ok', 1, '/aiq/other_1.wav')`).run();
+  const mine = (await env.DB.prepare(`SELECT id FROM ai_messages WHERE call_id = 'old'`).first()).id;
+  const other = (await env.DB.prepare(`SELECT id FROM ai_messages WHERE call_id = 'other'`).first()).id;
+  let script = [];
+  const replies = [];
+  const f = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('lyria')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/mpeg', data: 'SUQz' } }] } }] }));
+    if (u.includes('UploadFile')) { assert.equal(opts.body.get('file').name, 'audio.mp3'); return new Response(JSON.stringify({ responseStatus: 'OK', path: opts.body.get('path') })); }
+    const b = JSON.parse(opts.body);
+    const last = b.contents.at(-1).parts[0];
+    if (last.functionResponse) replies.push(last.functionResponse.response.result);
+    const next = script.shift();
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [next] } }] }));
+  };
+  const base = { key, ApiPhone: '0505656565', ApiCallId: 'p' };
+  script = [{ functionCall: { name: 'list_my_files', args: {} } }, { functionCall: { name: 'play_file', args: { type: 'recording', id: mine } } }, { text: 'הנה ההקלטה.' }];
+  assert.match(await call(env, { ...base, q1: 'תשמיע לי מה ששאלתי' }, f), /^read=t-הנה ההקלטה\.f-\/aiq\/old_1\.t-לשאלה נוספת/);
+  assert.equal(replies[0].recordings[0].question, 'שאלה ישנה');
+  assert.equal(replies[0].recordings.length, 1); // only their own
+  // someone else's recording is refused
+  script = [{ functionCall: { name: 'play_file', args: { type: 'recording', id: other } } }, { text: 'לא מצאתי.' }];
+  assert.match(await call(env, { ...base, q1: 'x', q2: 'תשמיע את של השני' }, f), /^read=t-לא מצאתי/);
+  assert.match(replies.at(-1).error, /לא נמצאה/);
+  // music: made in the background, then played
+  const waits = [];
+  script = [{ functionCall: { name: 'create_music', args: { description: 'calm piano' } } }, { text: 'המוזיקה בהכנה.' }];
+  const r = await handleIvr(new Request('https://x/talk?' + new URLSearchParams({ ...base, ApiCallId: 'm', q1: 'תעשה לי מוזיקה' })), env, { fetchImpl: f, ctx: { waitUntil: (p) => waits.push(p) } });
+  assert.match(await r.text(), /^read=t-המוזיקה בהכנה/);
+  await Promise.all(waits);
+  const media = await env.DB.prepare(`SELECT * FROM ai_media`).first();
+  assert.equal(media.status, 'ready');
+  assert.equal(media.path, '/aiq/m_1');
+  script = [{ functionCall: { name: 'play_file', args: { type: 'music', id: media.id } } }, { text: 'הנה המוזיקה.' }];
+  assert.match(await call(env, { ...base, ApiCallId: 'm2', q1: 'תשמיע' }, f), /f-\/aiq\/m_1\./);
 });

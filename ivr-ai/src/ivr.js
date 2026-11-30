@@ -87,7 +87,7 @@ function lastQuestion(p) {
 const isEmpty = (v) => !v || v === 'None' || v === 'null' || /^Digits-/i.test(v);
 
 /** Always answers 200 with valid Yemot text (anything else plays "system error"). */
-export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {}) {
+export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } = {}) {
   try {
     const p = await readParams(request);
     if (p.hangup === 'yes') { await hangup(env, p, fetchImpl); return reply(''); }
@@ -99,7 +99,7 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {})
     if (!phone) return reply(end([T.noPhone]));
     const rules = rulesFor(cfg, await getPhone(env, phone), phone);
     if (!rules.allowed) return reply(end([T.denied]));
-    const c = { env, p, cfg, phone, rules, fetchImpl, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
+    const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     const q = lastQuestion(p);
     return reply(q ? await onQuestion(c, q) : await start(c));
   } catch (err) {
@@ -144,7 +144,7 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
@@ -156,7 +156,7 @@ async function onQuestion(c, { n, value }) {
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
@@ -170,9 +170,10 @@ async function onQuestion(c, { n, value }) {
     // Yemot. On any failure Yemot reads the text.
     const t = await tail(c, row);
     try {
-      const audio = await speak({ key, cfg, text: [row.answer, t.text].filter(Boolean).join(' '), fetchImpl: c.fetchImpl, timeoutMs: Math.max(4000, (cfg.timeoutSec + 10) * 1000 - (Date.now() - t0)) });
+      // a file to play comes between the answer and what follows, so then only the answer is spoken
+      const audio = await speak({ key, cfg, text: [row.answer, row.play ? '' : t.text].filter(Boolean).join(' '), fetchImpl: c.fetchImpl, timeoutMs: Math.max(4000, (cfg.timeoutSec + 10) * 1000 - (Date.now() - t0)) });
       row.audio = await upload(token, answerPath(callId, n), audio, c.fetchImpl);
-      row.spokenTail = t.text;
+      row.spokenTail = row.play ? '' : t.text;
     } catch (e) { console.error('[ivr-ai] voice', e?.message || e); }
   }
   return after(c, n, row);
@@ -230,7 +231,7 @@ async function after(c, n, row) {
   }
   const t = await tail(c, row);
   // With a Gemini voice the file already says what follows the answer
-  const lines = row.audio ? [{ file: row.audio }, row.spokenTail === t.text ? '' : t.text] : [row.answer, t.text];
+  const lines = [row.audio ? { file: row.audio } : row.answer, row.play ? { file: row.play } : '', row.audio && row.spokenTail === t.text ? '' : t.text];
   if (t.kind === 'hangup') return endCall(lines);
   if (t.kind === 'end') return end(lines);
   return listen(c, lines, n + 1);
