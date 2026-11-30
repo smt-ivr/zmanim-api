@@ -49,7 +49,12 @@ export function db(env) {
 const ready = new WeakMap();
 export function init(env) {
   const d = db(env);
-  if (!ready.has(d)) ready.set(d, d.batch(SCHEMA.map((sql) => d.prepare(sql))).catch((e) => { ready.delete(d); throw e; }));
+  if (!ready.has(d)) {
+    ready.set(d, d.batch(SCHEMA.map((sql) => d.prepare(sql)))
+      // columns added after the first version (each fails harmlessly when it is already there)
+      .then(() => Promise.all(['rec TEXT', 'speaker TEXT'].map((col) => d.prepare(`ALTER TABLE ai_messages ADD COLUMN ${col}`).run().catch(() => {}))))
+      .catch((e) => { ready.delete(d); throw e; }));
+  }
   return ready.get(d);
 }
 
@@ -109,6 +114,7 @@ export const DEFAULTS = {
   voice: 'yemot',         // how the answer is read: yemot (Yemot's text-to-speech) | gemini (a Gemini voice, uploaded to Yemot)
   ttsModel: 'gemini-3.8-flash-tts',
   ttsVoice: 'Orus',
+  keepRecordings: true,   // keep the recorded questions in Yemot (folder aiq) to listen to them later; off = deleted after use
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
@@ -147,6 +153,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     voice: ['yemot', 'gemini'].includes(c.voice) ? c.voice : base.voice,
     ttsModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.ttsModel ?? '')) ? String(c.ttsModel) : base.ttsModel,
     ttsVoice: /^[A-Za-z]{2,30}$/.test(String(c.ttsVoice ?? '')) ? String(c.ttsVoice) : base.ttsVoice,
+    keepRecordings: bool(c.keepRecordings, base.keepRecordings),
     webSearch: bool(c.webSearch, base.webSearch),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,
