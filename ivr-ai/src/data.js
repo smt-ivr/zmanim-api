@@ -106,6 +106,8 @@ export const DEFAULTS = {
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
   timeoutSec: 20,
   history: true,          // the AI sees the earlier questions and answers of the same call
+  webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
+  adminPhones: [],        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
   silenceSec: 3,          // silence that ends a spoken question (voice mode only)
   maxRecordSec: 30,       // the longest spoken question
@@ -139,6 +141,8 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     maxChars: int(c.maxChars, 50, 4000, base.maxChars),
     timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
     history: bool(c.history, base.history),
+    webSearch: bool(c.webSearch, base.webSearch),
+    adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,
     silenceSec: int(c.silenceSec, 1, 10, base.silenceSec),
     maxRecordSec: int(c.maxRecordSec, 5, 120, base.maxRecordSec),
@@ -167,16 +171,18 @@ export async function saveConfig(env, c) {
 export const getPhone = (env, phone) => first(env, `SELECT * FROM ai_phones WHERE phone = ?`, phone);
 
 /** The rules that apply to a phone: the general settings, with what was set for this phone. */
-export function rulesFor(cfg, row) {
+export function rulesFor(cfg, row, phone = row?.phone) {
   const r = row || {};
+  const admin = !!phone && cfg.adminPhones.includes(phone);
   const allowed = r.status === 'blocked' ? false : cfg.access === 'all' ? true : r.status === 'allowed';
   const own = String(r.instructions || '').trim();
   return {
     status: r.status || 'default',
-    allowed,
-    maxQ: r.max_q ?? cfg.maxQ,
+    admin,
+    allowed: admin || allowed,
+    maxQ: admin ? 0 : r.max_q ?? cfg.maxQ,
     per: r.per && perOk(r.per) ? r.per : cfg.per,
-    perCall: r.per_call ?? cfg.perCall,
+    perCall: admin ? 100 : r.per_call ?? cfg.perCall,
     resetAt: r.reset_at || 0,
     instructions: r.instr_mode === 'replace' && own ? own : [cfg.instructions, own].filter(Boolean).join('\n\n'),
   };

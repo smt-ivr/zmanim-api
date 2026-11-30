@@ -527,6 +527,9 @@ async function viewRules() {
     sw('enabled', c.enabled, 'השלוחה פתוחה', 'כשסגורה, מתקשרים שומעים "השירות סגור כעת"') +
     '<label class="f">מי מורשה להשתמש<select name="access"><option value="all"' + (c.access === 'all' ? ' selected' : '') + '>כל מספר מזוהה, חוץ מחסומים</option><option value="list"' + (c.access === 'list' ? ' selected' : '') + '>רק מספרים שסומנו "מורשה"</option></select></label>' +
     '</div><p class="hint">מספר חסוי לא יכול להשתמש אף פעם, כי ההגבלות נספרות לפי מספר הטלפון. מורשים וחסומים מסמנים בלשונית "טלפונים והרשאות".</p>' +
+    '<div class="section-t">' + ic('key') + ' ניהול בקול</div>' +
+    '<label class="f">טלפונים של מנהל (מופרדים בפסיק)<input name="adminPhones" dir="ltr" value="' + esc((c.adminPhones || []).join(', ')) + '" placeholder="0501234567"></label>' +
+    '<p class="hint">מהמספרים האלה אפשר לבקש בשיחה פעולות ניהול, למשל "תחסום את 050...", "תן ל-050... עשרים שאלות ביום", "תאפס את המונה של...", "תסגור את השלוחה", "כמה שאלות היו היום". הם לא מוגבלים במכסה. שימו לב: מספר מתקשר אפשר לזייף, ולכן לא כדאי לתת כאן מספר שאינו בשימוש שלכם בלבד.</p>' +
     '<div class="section-t">' + ic('week') + ' כמה שאלות</div><div class="grid2">' +
     '<label class="f">כמה שאלות לכל טלפון (0 = ללא הגבלה)<input name="maxQ" type="number" min="0" max="99999" value="' + c.maxQ + '"></label>' +
     '<label class="f">בכל<span>' + perPicker('gper', c.per, false) + '</span></label>' +
@@ -548,7 +551,7 @@ async function viewRules() {
     const f = new FormData(e.target);
     try {
       await api('config', { method: 'PUT', body: {
-        enabled: f.has('enabled'), access: f.get('access'), maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
+        enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
         instructions: f.get('instructions'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
       } });
       toast('נשמר');
@@ -585,7 +588,7 @@ async function viewTest() {
     testChat.push(item); draw();
     try {
       const r = await api('test', { method: 'POST', body: { question, history, phone: $('#tph').value.trim() || null } });
-      Object.assign(item, { answer: r.answer, ms: r.ms }); lastSystem = r.system;
+      Object.assign(item, { answer: r.answer + ((r.actions || []).length ? '\n\n[בוצע: ' + r.actions.map((x) => x.name).join(', ') + ']' : ''), ms: r.ms }); lastSystem = r.system;
       if (r.allowed === false) toast('שימו לב: למספר הזה אין הרשאה בשלוחה', true);
     } catch (err) { item.error = err.message; }
     draw();
@@ -629,6 +632,7 @@ async function viewSetup() {
     '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
+    sw('webSearch', c.webSearch, 'חיפוש באינטרנט', 'ה-AI יכול לבדוק באינטרנט (Google Search): מזג אוויר, חדשות, שעות פתיחה. החיפוש עולה בנפרד ב-Gemini מעבר למכסה החינמית') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
     '<label class="f">איך מקבלים את השאלה<select name="listenMode"><option value="record"' + (c.listenMode !== 'voice' ? ' selected' : '') + '>הקלטה ושליחה ל-Gemini (בלי יחידות זיהוי דיבור)</option><option value="voice"' + (c.listenMode === 'voice' ? ' selected' : '') + '>זיהוי דיבור של ימות המשיח (עולה יחידות)</option></select></label>' +
     '<label class="f">שפת הזיהוי (רק בזיהוי דיבור)<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
@@ -690,7 +694,7 @@ async function viewSetup() {
     try {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
-        noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
         ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });
       $('#ini').textContent = (await api('ini?link=' + encodeURIComponent(link))).ini;

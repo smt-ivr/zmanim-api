@@ -16,8 +16,6 @@ export function systemText(instructions, cfg) {
   ].join('\n').trim();
 }
 
-const AUDIO_TASK = 'בהקלטה המצורפת המתקשר שואל שאלה בטלפון. החזר JSON: בשדה question כתוב בדיוק מה המתקשר אמר, ובשדה answer את התשובה שלך לשאלה, לפי כל ההנחיות. אם בהקלטה לא נשמעת שאלה או דיבור ברור, החזר question ו-answer ריקים.';
-
 /** Cuts an answer to `max` characters at the end of a sentence. */
 export function shorten(text, max) {
   const t = String(text).trim();
@@ -27,37 +25,45 @@ export function shorten(text, max) {
   return (end > max * 0.4 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '')).trim();
 }
 
+const AUDIO_TASK = 'בהקלטה המצורפת המתקשר מדבר אליך בטלפון. כתוב קודם שורה שמתחילה ב"שאלה:" ובה בדיוק מה שהמתקשר אמר, ואחריה שורה שמתחילה ב"תשובה:" ובה התשובה שלך, לפי כל ההנחיות. אם בהקלטה לא נשמע דיבור ברור, כתוב רק "שאלה:" ולא יותר.';
+
+/** "שאלה: …\nתשובה: …" -> { question, answer }. */
+export function parseAudioReply(text) {
+  const t = String(text).replace(/^```\w*\s*|\s*```$/g, '').trim();
+  const m = /^\s*(?:שאלה|question)\s*:\s*([\s\S]*?)(?:\n\s*(?:תשובה|answer)\s*:\s*([\s\S]*))?$/i.exec(t);
+  if (!m) return { question: '(הקלטה)', answer: t };
+  return { question: m[1].trim(), answer: (m[2] || '').trim() };
+}
+
 /**
- * Asks Gemini. history: [{ question, answer }] of the same call. Returns { text, tokens }.
- * `fetchImpl` is for tests.
+ * Asks Gemini. history: [{ question, answer }] of the same call. audio: a recorded question (base64 wav):
+ * the model writes down what was asked and answers it, in one call.
+ * search: let the model look things up on the web (Google Search). functions: { declarations, run(name, args) }:
+ * actions the model may take (the admin's phone), run here and sent back to it.
+ * Returns { text, question?, tokens, actions }. `fetchImpl` is for tests.
  */
-export async function ask({ key, cfg, instructions, question, audio = null, history = [], fetchImpl = fetch }) {
+export async function ask({ key, cfg, instructions, question, audio = null, history = [], search = false, functions = null, fetchImpl = fetch }) {
   if (!key) throw new AiError('לא הוגדר מפתח Gemini');
   const contents = [];
   for (const h of history) {
     contents.push({ role: 'user', parts: [{ text: h.question }] });
     contents.push({ role: 'model', parts: [{ text: h.answer }] });
   }
+  contents.push({ role: 'user', parts: audio ? [{ inlineData: { mimeType: 'audio/wav', data: audio } }, { text: AUDIO_TASK }] : [{ text: question }] });
   const generationConfig = { temperature: cfg.temperature };
-  if (audio) {
-    // A recorded question: the model writes down what was asked and answers it, in one call.
-    contents.push({ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: audio } }, { text: AUDIO_TASK }] });
-    generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseSchema = { type: 'OBJECT', properties: { question: { type: 'STRING' }, answer: { type: 'STRING' } }, required: ['question', 'answer'] };
-  } else {
-    contents.push({ role: 'user', parts: [{ text: question }] });
-  }
   // Fast answers: 2.5 models turn thinking off with a budget of 0, newer ones take a low thinking level.
-  // A model that refuses the setting is asked again without it.
   if (cfg.noThinking) generationConfig.thinkingConfig = /2\.5-/.test(cfg.model) ? { thinkingBudget: 0 } : /^gemini-[3-9]|latest/.test(cfg.model) ? { thinkingLevel: 'low' } : undefined;
   if (!generationConfig.thinkingConfig) delete generationConfig.thinkingConfig;
+  let useSearch = search;
+  const tools = () => [...(useSearch ? [{ google_search: {} }] : []), ...(functions ? [{ functionDeclarations: functions.declarations }] : [])];
   const deadline = Date.now() + cfg.timeoutSec * 1000;
   const send = async () => {
     try {
+      const t = tools();
       const res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText(instructions, cfg) }] }, contents, generationConfig }),
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText(instructions, cfg) }] }, contents, generationConfig, ...(t.length ? { tools: t } : {}) }),
         signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
       });
       return { res, data: await res.json().catch(() => ({})) };
@@ -65,22 +71,47 @@ export async function ask({ key, cfg, instructions, question, audio = null, hist
       throw new AiError(e?.name === 'TimeoutError' ? 'Gemini לא ענה בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
     }
   };
-  let { res, data } = await send();
-  if (res.status === 400 && generationConfig.thinkingConfig && /think/i.test(data?.error?.message || '')) {
-    delete generationConfig.thinkingConfig;
-    ({ res, data } = await send());
+  /** Sends, and asks again without a setting the model refuses (thinking level, or search together with actions). */
+  const sendOk = async () => {
+    let { res, data } = await send();
+    for (let i = 0; i < 2 && res.status === 400; i++) {
+      const msg = data?.error?.message || '';
+      if (generationConfig.thinkingConfig && /think/i.test(msg)) delete generationConfig.thinkingConfig;
+      else if (useSearch && /search|tool|function/i.test(msg)) useSearch = false;
+      else break;
+      ({ res, data } = await send());
+    }
+    if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
+    if (data.promptFeedback?.blockReason) throw new AiError(`Gemini חסם את השאלה (${data.promptFeedback.blockReason})`);
+    return data;
+  };
+
+  let tokens = 0;
+  const actions = [];
+  for (let round = 0; ; round++) {
+    const data = await sendOk();
+    tokens += data.usageMetadata?.totalTokenCount || 0;
+    const cand = data.candidates?.[0];
+    const parts = cand?.content?.parts || [];
+    const calls = parts.filter((p) => p.functionCall);
+    if (calls.length && functions && round < 4) {
+      contents.push(cand.content); // as sent (keeps the model's thought signatures)
+      const responses = [];
+      for (const { functionCall: fc } of calls) {
+        let result;
+        try { result = await functions.run(fc.name, fc.args || {}); } catch (e) { result = { error: String(e?.message || e) }; }
+        actions.push({ name: fc.name, args: fc.args || {}, result });
+        responses.push({ functionResponse: { name: fc.name, response: { result } } });
+      }
+      contents.push({ role: 'user', parts: responses });
+      continue;
+    }
+    const text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
+    if (!text) throw new AiError(`Gemini לא החזיר תשובה${cand?.finishReason ? ` (${cand.finishReason})` : ''}`);
+    if (!audio) return { text: shorten(text, cfg.maxChars), tokens, actions };
+    const r = parseAudioReply(text);
+    return { question: r.question, text: r.question ? shorten(r.answer, cfg.maxChars) : '', tokens, actions };
   }
-  if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
-  if (data.promptFeedback?.blockReason) throw new AiError(`Gemini חסם את השאלה (${data.promptFeedback.blockReason})`);
-  const cand = data.candidates?.[0];
-  const text = (cand?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
-  if (!text) throw new AiError(`Gemini לא החזיר תשובה${cand?.finishReason ? ` (${cand.finishReason})` : ''}`);
-  const tokens = data.usageMetadata?.totalTokenCount || 0;
-  if (!audio) return { text: shorten(text, cfg.maxChars), tokens };
-  let out;
-  try { out = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch { throw new AiError('Gemini החזיר תשובה לא תקינה'); }
-  const heard = String(out.question ?? '').trim();
-  return { question: heard, text: heard ? shorten(String(out.answer ?? ''), cfg.maxChars) : '', tokens };
 }
 
 const NOT_CHAT = /image|tts|banana|lyria|robotics|computer-use|transcribe|embedding|aqa|antigravity|deep-research|customtools|veo|imagen/i;

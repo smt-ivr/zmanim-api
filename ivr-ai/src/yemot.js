@@ -47,6 +47,14 @@ export async function checkToken(token, fetchImpl = fetch) {
   return d.username || d.number || '';
 }
 
+/** The system's details from GetSession (name, units …), for the admin's "account" question. */
+export async function session(token, fetchImpl = fetch) {
+  const res = await call(token, 'GetSession', {}, fetchImpl);
+  const d = await res.json().catch(() => ({}));
+  if (d.responseStatus !== 'OK') throw new YemotError(`ימות המשיח: ${d.message || d.responseStatus || res.status}`);
+  return { system: d.username || d.number || '', name: d.name || '', units: d.units ?? null };
+}
+
 export function base64(buf) {
   const bytes = new Uint8Array(buf);
   let s = '';

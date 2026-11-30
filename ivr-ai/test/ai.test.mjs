@@ -58,6 +58,7 @@ test('a call: greeting, question, answer, next question; history is sent', async
   assert.equal(sent.length, 1);
   assert.equal(sent[0].headers['x-goog-api-key'], 'test-key-0123456789abcdefghij');
   assert.match(sent[0].body.systemInstruction.parts[0].text, /עוזר טלפוני/);
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /מכסה: 10 שאלות היום\. כבר שאל 0, והשאלה הנוכחית היא שאלה מספר 1\. אחריה יישארו לו 9/);
   // Yemot repeats the same request: same answer, Gemini not asked again
   assert.equal(await call(env, { ...base, q1: 'מה השעה' }, f), second);
   assert.equal(sent.length, 1);
@@ -172,8 +173,7 @@ test('record mode: the recording is downloaded from Yemot, sent to Gemini as aud
     const b = JSON.parse(opts.body);
     assert.equal(b.contents.at(-1).parts[0].inlineData.mimeType, 'audio/wav');
     assert.equal(b.contents.at(-1).parts[0].inlineData.data, 'UklGRgECAw==');
-    assert.equal(b.generationConfig.responseMimeType, 'application/json');
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(say) }] } }] }));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: say.question ? `שאלה: ${say.question}\nתשובה: ${say.answer}` : 'שאלה:' }] } }] }));
   };
   const r = await call(env, { ...base, q1: '/aiq/abc123_1.wav' }, f);
   assert.match(r, /^read=t-אינני יודע את השעה\..*=q2,no,record,\/aiq,abc123_2,/);
@@ -185,4 +185,29 @@ test('record mode: the recording is downloaded from Yemot, sent to Gemini as aud
   say = { question: '', answer: '' };
   assert.match(await call(env, { ...base, q1: 'x', q2: 'x' }, f), /^read=t-לא שמעתי את השאלה.*=q3,/);
   assert.match(await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x' }, f), /^id_list_message=t-לא נשמעה שאלה/);
+});
+
+test('web search is offered; an admin phone gets actions that change the settings', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'config', { adminPhones: ['058-320-6823'], maxQ: 1 }, token);
+  assert.deepEqual((await admin(env, 'GET', 'config', null, token)).data.config.adminPhones, ['0583206823']);
+  const bodies = [];
+  let step = 0;
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    step++;
+    if (step === 1) return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'set_phone', args: { phone: '0509999999', status: 'blocked' } } }] } }] }));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'המספר נחסם.' }] } }] }));
+  };
+  const base = { key, ApiPhone: '0583206823', ApiCallId: 'adm' };
+  assert.doesNotMatch(await call(env, base), /נותרו/); // the admin is not limited
+  assert.match(await call(env, { ...base, q1: 'תחסום את 0509999999' }, f), /^read=t-המספר נחסם/);
+  assert.deepEqual(bodies[0].tools.map((t) => Object.keys(t)[0]), ['google_search', 'functionDeclarations']);
+  assert.equal(bodies[1].contents.at(-1).parts[0].functionResponse.result ?? bodies[1].contents.at(-1).parts[0].functionResponse.response.result.status, 'blocked');
+  assert.match(await call(env, { key, ApiPhone: '0509999999', ApiCallId: 'z' }), /אין הרשאה/);
+  // a regular phone: search only, no actions
+  const b2 = [];
+  await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
+  assert.deepEqual(b2[0].body.tools, [{ google_search: {} }]);
 });
