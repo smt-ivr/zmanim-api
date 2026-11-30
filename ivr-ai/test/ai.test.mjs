@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { extIni, handleAdmin } from '../src/admin.js';
 import { DEFAULTS, getKey, init, putSetting } from '../src/data.js';
 import { shorten } from '../src/gemini.js';
+import { adminFunctions } from '../src/tools.js';
 import { handleIvr, tts } from '../src/ivr.js';
 import { D1Shim } from './d1-shim.mjs';
 
@@ -190,8 +191,8 @@ test('record mode: the recording is downloaded from Yemot, sent to Gemini as aud
 test('web search is offered; an admin phone gets actions that change the settings', async () => {
   const { env, key } = await setup();
   const token = await loginToken(env);
-  await admin(env, 'PUT', 'config', { adminPhones: ['058-320-6823'], maxQ: 1 }, token);
-  assert.deepEqual((await admin(env, 'GET', 'config', null, token)).data.config.adminPhones, ['0583206823']);
+  await admin(env, 'PUT', 'config', { adminPhones: ['050-999-0000'], maxQ: 1 }, token);
+  assert.deepEqual((await admin(env, 'GET', 'config', null, token)).data.config.adminPhones, ['0509990000']);
   const bodies = [];
   let step = 0;
   const f = async (url, opts) => {
@@ -200,7 +201,7 @@ test('web search is offered; an admin phone gets actions that change the setting
     if (step === 1) return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'set_phone', args: { phone: '0509999999', status: 'blocked' } } }] } }] }));
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'המספר נחסם.' }] } }] }));
   };
-  const base = { key, ApiPhone: '0583206823', ApiCallId: 'adm' };
+  const base = { key, ApiPhone: '0509990000', ApiCallId: 'adm' };
   assert.doesNotMatch(await call(env, base), /נותרו/); // the admin is not limited
   assert.match(await call(env, { ...base, q1: 'תחסום את 0509999999' }, f), /^read=t-המספר נחסם/);
   assert.deepEqual(bodies[0].tools.map((t) => Object.keys(t)[0]), ['google_search', 'functionDeclarations']);
@@ -210,4 +211,16 @@ test('web search is offered; an admin phone gets actions that change the setting
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
   assert.deepEqual(b2[0].body.tools, [{ google_search: {} }]);
+});
+
+test('admin actions by name: add a user, then refer to her by name', async () => {
+  const { env } = await setup();
+  const f = adminFunctions(env, '0509990000');
+  await f.run('add_user', { phone: '0501230001', name: 'שרה' });
+  assert.equal((await f.run('get_phone', { phone: 'שרה' })).phone, '0501230001');
+  assert.equal((await f.run('set_phone', { phone: 'שרה', status: 'blocked' })).status, 'blocked');
+  assert.equal((await f.run('list_users', {})).users[0].name, 'שרה');
+  await f.run('add_user', { phone: '0501230002', name: 'שרה כהן' });
+  await assert.rejects(() => f.run('get_phone', { phone: 'שר' }), /כמה משתמשים/);
+  await assert.rejects(() => f.run('get_phone', { phone: 'מרים' }), /לא נמצא משתמש/);
 });
