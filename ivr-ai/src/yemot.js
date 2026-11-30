@@ -55,6 +55,23 @@ export async function session(token, fetchImpl = fetch) {
   return { system: d.username || d.number || '', name: d.name || '', units: d.units ?? null };
 }
 
+/** Uploads a WAV file (Yemot converts it). Returns the path for playing: "/aiq/name" (no extension). */
+export async function upload(token, path, bytes, fetchImpl = fetch) {
+  if (!token) throw new YemotError('לא הוגדר טוקן של ימות המשיח');
+  const body = new FormData();
+  body.append('token', token);
+  body.append('path', `ivr2:${path}.wav`);
+  body.append('convertAudio', '1');
+  body.append('file', new Blob([bytes], { type: 'audio/wav' }), 'answer.wav');
+  let res;
+  try { res = await fetchImpl(`${API}UploadFile`, { method: 'POST', body, signal: AbortSignal.timeout(20000) }); }
+  catch (e) { throw new YemotError(`אין חיבור לימות המשיח: ${e?.message || e}`); }
+  const d = await res.json().catch(() => ({}));
+  if (d.responseStatus !== 'OK') throw new YemotError(`ההעלאה לימות המשיח נכשלה${d.message ? `: ${d.message}` : ''}`);
+  const saved = String(d.path || '').replace(/^ivr2?:?\/?/, '/').replace(/\.\w+$/, '');
+  return saved && saved !== '/' ? saved : path;
+}
+
 export function base64(buf) {
   const bytes = new Uint8Array(buf);
   let s = '';

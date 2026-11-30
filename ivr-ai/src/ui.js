@@ -638,6 +638,11 @@ async function viewSetup() {
     '<label class="f">שפת הזיהוי (רק בזיהוי דיבור)<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<label class="f">שקט שמסיים את השאלה (שניות, רק בזיהוי דיבור)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
     '<label class="f">אורך שאלה מקסימלי (שניות)<input name="maxRecordSec" type="number" min="5" max="120" value="' + c.maxRecordSec + '"></label>' +
+    '</div><div class="section-t">' + ic('chat') + ' הקול של התשובה</div><div class="grid2">' +
+    '<label class="f">מי מקריא את התשובה<select name="voice"><option value="yemot"' + (c.voice !== 'gemini' ? ' selected' : '') + '>ההקראה של ימות המשיח (מהיר)</option><option value="gemini"' + (c.voice === 'gemini' ? ' selected' : '') + '>קול טבעי של Gemini (כמה שניות יותר)</option></select></label>' +
+    '<label class="f">קול<span class="row"><select name="ttsVoice" id="tv" class="grow" dir="ltr">' + ['Orus', 'Charon', 'Puck', 'Fenrir', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Algenib', 'Rasalgethi', 'Alnilam', 'Schedar', 'Achird', 'Zubenelgenubi', 'Sadachbia', 'Sadaltager'].map((v) => '<option' + (c.ttsVoice === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select><button type="button" class="btn sm" id="tplay">' + ic('send') + ' השמעה</button></span></label>' +
+    '<label class="f">מודל הקול<input name="ttsModel" dir="ltr" value="' + esc(c.ttsModel) + '"></label>' +
+    '</div><p class="hint">בקול של Gemini התשובה נוצרת כקובץ שמע ועולה לימות המשיח, ולכן צריך טוקן של ימות המשיח. אם יצירת הקול נכשלת, ימות המשיח מקריאים את הטקסט. ההודעות הקבועות נשארות בהקראה של ימות המשיח.</p>' +
     '</div><div class="section-t">' + ic('today') + ' מוזיקה בהמתנה לתשובה</div><div class="grid2">' +
     '<label class="f">מה שומעים בזמן ש-AI חושב<select name="hold" id="hm">' + holdOptions(c) + '</select></label>' +
     '<label class="f" id="hnw"' + (c.holdMusic === 'custom' && !HOLD.some((h) => h[0] === c.holdName) ? '' : ' hidden') + '>שם המוזיקה בהמתנה בימות המשיח<input name="holdName" maxlength="60" dir="ltr" value="' + esc(c.holdMusic === 'custom' && !HOLD.some((h) => h[0] === c.holdName) ? c.holdName : '') + '"></label>' +
@@ -686,6 +691,17 @@ async function viewSetup() {
     btn.disabled = false;
   };
   $('#mload').onclick = () => loadModels(false);
+  $('#tplay').onclick = async () => {
+    const btn = $('#tplay'); btn.disabled = true;
+    try {
+      const res = await fetch(API + 'voice-test', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttsVoice: $('#tv').value, ttsModel: $('[name=ttsModel]').value.trim(), text: 'שלום, כך תישמע התשובה בטלפון. אפשר לשאול אותי כל שאלה.' }) });
+      if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
+      const url = URL.createObjectURL(await res.blob());
+      const a = new Audio(url); a.onended = () => URL.revokeObjectURL(url); await a.play();
+    } catch (err) { fail(err); }
+    btn.disabled = false;
+  };
   $('#hm').onchange = (e) => { $('#hnw').hidden = e.target.value !== 'other'; };
   if (g.has_key) loadModels(true);
   $('#mf').onsubmit = async (e) => {
@@ -695,7 +711,8 @@ async function viewSetup() {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
         noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
-        ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
+voice: f.get('voice'), ttsVoice: f.get('ttsVoice'), ttsModel: String(f.get('ttsModel') || '').trim(),
+                ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });
       $('#ini').textContent = (await api('ini?link=' + encodeURIComponent(link))).ini;
       toast('נשמר');

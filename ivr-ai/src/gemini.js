@@ -140,3 +140,48 @@ export async function listModels(key, fetchImpl = fetch) {
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
+
+// ------------------------------------------------------------------ voice (Gemini text-to-speech)
+/** Male voices of Gemini's text-to-speech models. */
+export const VOICES = ['Orus', 'Charon', 'Puck', 'Fenrir', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Algenib', 'Rasalgethi', 'Alnilam', 'Schedar', 'Achird', 'Zubenelgenubi', 'Sadachbia', 'Sadaltager'];
+
+/** PCM 16-bit mono -> a WAV file. */
+export function wav(pcm, rate) {
+  const data = new Uint8Array(pcm);
+  const out = new Uint8Array(44 + data.length);
+  const v = new DataView(out.buffer);
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + data.length, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, data.length, true);
+  out.set(data, 44);
+  return out;
+}
+
+/** Text -> speech by a Gemini TTS model. Returns a WAV file (Uint8Array). */
+export async function speak({ key, cfg, text, fetchImpl = fetch, timeoutMs = 20000 }) {
+  if (!key) throw new AiError('לא הוגדר מפתח Gemini');
+  let res;
+  try {
+    res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.ttsModel) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.ttsVoice } } } },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new AiError(e?.name === 'TimeoutError' ? 'הקול של Gemini לא נוצר בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new AiError(`Gemini (קול) ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
+  const part = (data.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data);
+  if (!part) throw new AiError('Gemini לא החזיר קול');
+  const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType || '')?.[1]) || 24000;
+  const bin = atob(part.inlineData.data);
+  const pcm = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) pcm[i] = bin.charCodeAt(i);
+  return /wav/i.test(part.inlineData.mimeType || '') ? pcm : wav(pcm, rate);
+}

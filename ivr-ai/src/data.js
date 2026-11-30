@@ -106,6 +106,9 @@ export const DEFAULTS = {
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
   timeoutSec: 20,
   history: true,          // the AI sees the earlier questions and answers of the same call
+  voice: 'yemot',         // how the answer is read: yemot (Yemot's text-to-speech) | gemini (a Gemini voice, uploaded to Yemot)
+  ttsModel: 'gemini-3.8-flash-tts',
+  ttsVoice: 'Orus',
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
@@ -141,6 +144,9 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     maxChars: int(c.maxChars, 50, 4000, base.maxChars),
     timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
     history: bool(c.history, base.history),
+    voice: ['yemot', 'gemini'].includes(c.voice) ? c.voice : base.voice,
+    ttsModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.ttsModel ?? '')) ? String(c.ttsModel) : base.ttsModel,
+    ttsVoice: /^[A-Za-z]{2,30}$/.test(String(c.ttsVoice ?? '')) ? String(c.ttsVoice) : base.ttsVoice,
     webSearch: bool(c.webSearch, base.webSearch),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,

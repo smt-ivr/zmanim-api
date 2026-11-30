@@ -19,7 +19,7 @@
    type=api
    api_link=https://smti.uk/zmanim/ivr-ai/talk
    api_add_0=key=<המפתח>
-   api_hangup_send=no
+   api_hangup_send=yes
    ```
 3. **בדיקה:** בלשונית **בדיקה** שואלים מהדפדפן ורואים איך השלוחה תענה. הבדיקה לא נספרת במכסה.
 

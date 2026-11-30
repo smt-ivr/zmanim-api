@@ -4,7 +4,7 @@ import {
   all, cleanConfig, DEFAULTS, delSetting, first, geminiKey, getConfig, getKey, getPhone, getSetting, normalizePhone, nowSec,
   perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
-import { AiError, ask, listModels, systemText } from './gemini.js';
+import { AiError, ask, listModels, speak, systemText } from './gemini.js';
 import { checkToken as checkYemot, YemotError } from './yemot.js';
 import { ADMIN_NOTE, adminFunctions } from './tools.js';
 
@@ -25,7 +25,7 @@ const optInt = (v, lo, hi, what) => {
 
 /** The extension's ext.ini in Yemot: the link and key, and the hold music while Gemini answers. */
 export function extIni(cfg, key, link) {
-  const lines = ['type=api', `api_link=${link}`, `api_add_0=key=${key}`, 'api_hangup_send=no'];
+  const lines = ['type=api', `api_link=${link}`, `api_add_0=key=${key}`, 'api_hangup_send=yes'];
   if (cfg.holdMusic !== 'off') {
     lines.push('api_wait_answer_music_on_hold=yes');
     if (cfg.holdMusic === 'custom' && cfg.holdName) lines.push(`api_wait_answer_music_on_hold_different=${cfg.holdName}`);
@@ -200,6 +200,16 @@ const ROUTES = [
     return json({ ok: true, masked: mask(token) });
   }],
   ['DELETE', /^yemot$/, async (env) => { await delSetting(env, 'yemot_token'); return json({ ok: true }); }],
+  // Hear a Gemini voice in the page (returns a WAV file).
+  ['POST', /^voice-test$/, async (env, req, url, m, ctx) => {
+    const b = await body(req);
+    const cfg = cleanConfig(b, await getConfig(env));
+    const text = String(b.text ?? '').trim().slice(0, 500) || 'שלום, כך אני נשמע בטלפון.';
+    try {
+      const audio = await speak({ key: await geminiKey(env), cfg, text, fetchImpl: ctx.fetchImpl });
+      return new Response(audio, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' } });
+    } catch (e) { if (e instanceof AiError) throw new HttpError(502, e.message); throw e; }
+  }],
   ['GET', /^setup$/, async (env) => json({ key: await getKey(env) })],
   ['GET', /^ini$/, async (env, req, url) => json({ ini: extIni(await getConfig(env), await getKey(env), url.searchParams.get('link') || '') })],
   ['POST', /^setup\/rotate$/, async (env) => json({ key: await rotateKey(env) })],
