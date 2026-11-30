@@ -58,6 +58,7 @@ test('a call: greeting, question, answer, next question; history is sent', async
   assert.equal(sent.length, 1);
   assert.equal(sent[0].headers['x-goog-api-key'], 'test-key-0123456789abcdefghij');
   assert.match(sent[0].body.systemInstruction.parts[0].text, /עוזר טלפוני/);
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /מכסה: 10 שאלות היום\. כבר שאל 0, והשאלה הנוכחית היא שאלה מספר 1\. אחריה יישארו לו 9/);
   // Yemot repeats the same request: same answer, Gemini not asked again
   assert.equal(await call(env, { ...base, q1: 'מה השעה' }, f), second);
   assert.equal(sent.length, 1);

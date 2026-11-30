@@ -1,18 +1,21 @@
 // Admin actions by voice: a call from one of the admin phones (settings: adminPhones) gives the AI these
 // functions, so the admin can say "block 0501234567", "give 0501234567 twenty questions a day",
 // "close the line", "how many questions today" … Each action runs here, the same as in the admin page.
+import { geminiKey } from './data.js';
+import { session, yemotToken } from './yemot.js';
 import { first, getConfig, getPhone, normalizePhone, nowSec, rulesFor, run, saveConfig, todayStart, usedQuestions } from './data.js';
 
 const PER = { type: 'STRING', description: 'day | week | month | ever, או פרק זמן מתגלגל כמו 12h, 3d, 90m' };
 
 export const ADMIN_NOTE = [
-  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, והגדרות כלליות.',
+  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, והגדרות כלליות.',
   'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אם חסר פרט או שהמספר לא ברור, שאל במקום לנחש.',
   'אחרי כל פעולה אמור בקצרה מה בוצע בפועל, לפי התוצאה שהכלי החזיר. אם הכלי החזיר שגיאה, אמור זאת.',
 ].join('\n');
 
 export const DECLARATIONS = [
   { name: 'get_stats', description: 'מצב השלוחה: כמה שאלות היום, כמה טלפונים, האם פתוחה, ומה ההגבלות הכלליות.', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'get_account', description: 'החשבון: יתרת היחידות במערכת ימות המשיח, וכמה שאלות ו-tokens של Gemini נוצלו היום ובחודש.', parameters: { type: 'OBJECT', properties: {} } },
   {
     name: 'get_phone', description: 'מידע על טלפון: מצב (רגיל, מורשה, חסום), שם, כמה שאלות שאל בתקופה ומה המכסה שלו.',
     parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'מספר טלפון בספרות' } }, required: ['phone'] },
@@ -70,6 +73,18 @@ export function adminFunctions(env, by) {
       const cfg = await getConfig(env);
       const t = await first(env, `SELECT COUNT(*) AS n, COUNT(DISTINCT phone) AS phones FROM ai_messages WHERE status = 'ok' AND at >= ?`, todayStart());
       return { questions_today: t.n, phones_today: t.phones, enabled: cfg.enabled, access: cfg.access, max_q: cfg.maxQ || 'ללא הגבלה', per: cfg.per, per_call: cfg.perCall };
+    },
+    async get_account() {
+      const month = Math.floor(new Date(new Date().toISOString().slice(0, 8) + '01T00:00:00Z').getTime() / 1000);
+      const [d, m] = await Promise.all([
+        first(env, `SELECT COUNT(*) AS q, COALESCE(SUM(tokens), 0) AS t FROM ai_messages WHERE at >= ?`, todayStart()),
+        first(env, `SELECT COUNT(*) AS q, COALESCE(SUM(tokens), 0) AS t FROM ai_messages WHERE at >= ?`, month),
+      ]);
+      const out = { gemini: { questions_today: d.q, tokens_today: d.t, questions_month: m.q, tokens_month: m.t, key_set: !!(await geminiKey(env)), balance: 'ל-Gemini אין בדיקת יתרה דרך המפתח; רואים אותה ב-AI Studio' } };
+      const token = await yemotToken(env);
+      if (token) { try { out.yemot = await session(token); } catch (e) { out.yemot = { error: String(e?.message || e) }; } }
+      else out.yemot = { error: 'לא הוגדר טוקן של ימות המשיח' };
+      return out;
     },
     async get_phone({ phone }) { return phoneInfo(env, await getConfig(env), phoneArg(phone)); },
     async set_phone(a) {
