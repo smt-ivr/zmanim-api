@@ -193,25 +193,39 @@ export async function speak({ key, cfg, text, fetchImpl = fetch, timeoutMs = 200
  * Looks something up on the web: a separate call with Google Search only (Gemini does not take Google Search
  * together with the call's own functions, so the AI reaches it through the web_search function).
  */
-export async function searchWeb({ key, cfg, query, fetchImpl = fetch }) {
+export async function searchWeb({ key, cfg, query, fetchImpl = fetch, timeoutMs = 12000 }) {
   if (!key) throw new AiError('לא הוגדר מפתח Gemini');
   const today = new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'full' }).format(new Date());
-  let res;
-  try {
-    res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `היום ${today}. חפש ברשת והחזר את העובדות שנמצאו, קצר ומדויק, עם תאריכים, מקומות ומספרים. בלי הקדמות.` }] },
-        contents: [{ role: 'user', parts: [{ text: query }] }],
-        tools: [{ google_search: {} }],
-      }),
-      signal: AbortSignal.timeout(Math.max(5000, cfg.timeoutSec * 1000 - 3000)),
-    });
-  } catch (e) {
-    throw new AiError(e?.name === 'TimeoutError' ? 'החיפוש לא הסתיים בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+  // A fast model with minimal thinking: the caller is waiting on the line. A model or setting that is refused
+  // is replaced by the answer model / no thinking setting.
+  let model = cfg.searchModel || cfg.model;
+  let thinking = /^gemini-[3-9]|latest/.test(model) ? { thinkingLevel: 'low' } : /2\.5-/.test(model) ? { thinkingBudget: 0 } : null;
+  const deadline = Date.now() + timeoutMs;
+  const send = async () => {
+    try {
+      const res = await fetchImpl(ENDPOINT + encodeURIComponent(model) + ':generateContent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: `היום ${today}. חפש ברשת והחזר את העובדות שנמצאו, קצר ומדויק, עם תאריכים, מקומות ומספרים. בלי הקדמות.` }] },
+          contents: [{ role: 'user', parts: [{ text: query }] }],
+          tools: [{ google_search: {} }],
+          ...(thinking ? { generationConfig: { thinkingConfig: thinking } } : {}),
+        }),
+        signal: AbortSignal.timeout(Math.max(2000, deadline - Date.now())),
+      });
+      return { res, data: await res.json().catch(() => ({})) };
+    } catch (e) {
+      throw new AiError(e?.name === 'TimeoutError' ? 'החיפוש ברשת לא הסתיים בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+    }
+  };
+  let { res, data } = await send();
+  for (let i = 0; i < 2 && !res.ok && [400, 404].includes(res.status); i++) {
+    if (thinking && /think/i.test(data?.error?.message || '')) thinking = null;
+    else if (model !== cfg.model) model = cfg.model;
+    else break;
+    ({ res, data } = await send());
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new AiError(`חיפוש ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
   const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
   return { text: text.slice(0, 3000) || 'לא נמצא מידע', tokens: data.usageMetadata?.totalTokenCount || 0 };

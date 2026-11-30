@@ -121,7 +121,7 @@ export const DEFAULTS = {
   noThinking: true,       // faster answers (only models that support turning thinking off)
   temperature: 0.7,
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
-  timeoutSec: 20,
+  timeoutSec: 30,         // the whole reply, a web search included
   history: true,          // the AI sees the earlier questions and answers of the same call
   voice: 'yemot',         // how the answer is read: yemot (Yemot's text-to-speech) | gemini (a Gemini voice, uploaded to Yemot)
   ttsModel: 'gemini-3.8-flash-tts',
@@ -130,6 +130,7 @@ export const DEFAULTS = {
   musicEnabled: true,     // callers may ask for music, made by a Google music model in the background
   musicModel: 'lyria-3-clip-preview',
   musicPerDay: 3,         // pieces per phone per day (admins: no limit)
+  searchModel: 'gemini-3.5-flash-lite', // a fast model for web searches (falls back to the answer model)
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
@@ -172,6 +173,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     musicEnabled: bool(c.musicEnabled, base.musicEnabled),
     musicModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.musicModel ?? '')) ? String(c.musicModel) : base.musicModel,
     musicPerDay: int(c.musicPerDay, 0, 100, base.musicPerDay),
+    searchModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.searchModel ?? '')) ? String(c.searchModel) : base.searchModel,
     webSearch: bool(c.webSearch, base.webSearch),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,
