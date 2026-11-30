@@ -224,3 +224,32 @@ test('admin actions by name: add a user, then refer to her by name', async () =>
   await assert.rejects(() => f.run('get_phone', { phone: 'שר' }), /כמה משתמשים/);
   await assert.rejects(() => f.run('get_phone', { phone: 'מרים' }), /לא נמצא משתמש/);
 });
+
+test('Gemini voice: the answer is spoken, uploaded to Yemot and played as a file; text when it fails', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', voice: 'gemini' }));
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  let ttsFails = false;
+  const seen = [];
+  const f = async (url, opts = {}) => {
+    const u = String(url); seen.push(u);
+    if (u.includes(':generateContent') && u.includes('tts')) {
+      if (ttsFails) return new Response(JSON.stringify({ error: { message: 'no' } }), { status: 500 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: 'AAABAA==' } }] } }] }));
+    }
+    if (u.includes('UploadFile')) {
+      const file = opts.body.get('file');
+      assert.equal(new TextDecoder().decode((await file.arrayBuffer()).slice(0, 4)), 'RIFF');
+      return new Response(JSON.stringify({ responseStatus: 'OK', path: opts.body.get('path') }));
+    }
+    if (u.includes('FileAction')) return new Response('{"responseStatus":"OK"}');
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'תשובה קולית.' }] } }] }));
+  };
+  const base = { key, ApiPhone: '0508888888', ApiCallId: 'v1' };
+  assert.match(await call(env, { ...base, q1: 'שאלה' }, f), /^read=f-\/aiq\/v1_1_a\.t-לשאלה נוספת/);
+  ttsFails = true;
+  assert.match(await call(env, { ...base, q1: 'שאלה', q2: 'עוד' }, f), /^read=t-תשובה קולית\.t-לשאלה נוספת/);
+  assert.ok(seen.some((u) => u.includes('FileAction') && u.includes('v1_1_a.wav'))); // the played answer is deleted
+  await handleIvr(new Request('https://x/talk?' + new URLSearchParams({ ...base, q1: 'a', q2: 'b', hangup: 'yes' })), env, { fetchImpl: f });
+  assert.ok(seen.some((u) => u.includes('FileAction') && u.includes('v1_2_a.wav')));
+});

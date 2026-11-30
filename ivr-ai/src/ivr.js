@@ -6,9 +6,9 @@
 // highest name present. Answers are saved per (ApiCallId, name): a repeated request answers the same
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
-import { ask } from './gemini.js';
+import { ask, speak } from './gemini.js';
 import { ADMIN_NOTE, adminFunctions } from './tools.js';
-import { base64, download, recName, REC_FOLDER, remove, yemotToken } from './yemot.js';
+import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
 /** Characters Yemot treats as syntax, and markup the model may still write. */
@@ -18,7 +18,8 @@ const clean = (s) => String(s).replace(/[-"'&|=׳״,*#_`~^<>[\]{}()\\/]/g, ' ').
 export function tts(text) {
   return String(text ?? '').replace(/(\d)\.(\d)/g, '$1 נקודה $2').replace(/%/g, ' אחוז').split(/[.!?:;\n]+/).map(clean).filter(Boolean).map((t) => `t-${t}`);
 }
-const msg = (lines) => lines.flatMap(tts).join('.');
+/** Message parts: text (read by Yemot) or { file } (a recording in the system, played as is). */
+const msg = (lines) => lines.flatMap((l) => (l && typeof l === 'object' && l.file ? [`f-${l.file}`] : tts(l))).join('.');
 const end = (lines) => { const s = msg(lines); return s ? `id_list_message=${s}&` : '&'; };
 
 /** Speech read: name, re-enter, voice, language, allow keys (no), max digits, record engine, silence, max seconds. */
@@ -87,7 +88,7 @@ const isEmpty = (v) => !v || v === 'None' || v === 'null' || /^Digits-/i.test(v)
 export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {}) {
   try {
     const p = await readParams(request);
-    if (p.hangup === 'yes') return reply('');
+    if (p.hangup === 'yes') { await hangup(env, p, fetchImpl); return reply(''); }
     await init(env);
     if (!p.key || p.key !== (await getKey(env))) return reply(end([T.blockedKey]));
     const cfg = await getConfig(env);
@@ -139,7 +140,8 @@ async function onQuestion(c, { n, value }) {
   const t0 = Date.now();
   const record = cfg.listenMode !== 'voice';
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
-  const token = record ? await yemotToken(env) : null;
+  const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
+  if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
@@ -155,6 +157,13 @@ async function onQuestion(c, { n, value }) {
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
   }
   if (record && token) await remove(token, path, c.fetchImpl);
+  if (row.status === 'ok' && cfg.voice === 'gemini' && token) {
+    // A Gemini voice: the answer is spoken by a TTS model and uploaded to Yemot; on any failure Yemot reads the text.
+    try {
+      const audio = await speak({ key: await geminiKey(env), cfg, text: row.answer, fetchImpl: c.fetchImpl, timeoutMs: Math.max(3000, cfg.timeoutSec * 1000 - (Date.now() - t0)) });
+      row.audio = await upload(token, answerPath(callId, n), audio, c.fetchImpl);
+    } catch (e) { console.error('[ivr-ai] voice', e?.message || e); }
+  }
   await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec());
   return after(c, n, row);
@@ -178,6 +187,21 @@ async function callerInfo(c) {
   return lines.join('\n');
 }
 
+/** Where a call's spoken answer is uploaded (no extension). */
+const answerPath = (callId, n) => `${REC_FOLDER}/${recName(callId, n)}_a`;
+
+/** The caller hung up (api_hangup_send=yes): delete the call's last recording and spoken answer. */
+async function hangup(env, p, fetchImpl) {
+  try {
+    await init(env);
+    if (!p.key || p.key !== (await getKey(env)) || !p.ApiCallId) return;
+    const q = lastQuestion(p);
+    const token = await yemotToken(env);
+    if (!q || !token) return;
+    await Promise.all([remove(token, `${answerPath(p.ApiCallId, q.n)}.wav`, fetchImpl), remove(token, `${REC_FOLDER}/${recName(p.ApiCallId, q.n + 1)}.wav`, fetchImpl)]);
+  } catch (e) { console.error('[ivr-ai] hangup', e?.message || e); }
+}
+
 /** Nothing was asked: try once more, then end the call. */
 async function notHeard(c, n) {
   const prev = n > 1 && (isEmpty(String(c.p[`q${n - 1}`] ?? '').trim()) ||
@@ -195,7 +219,8 @@ async function after(c, n, row) {
     if (errors >= 2) return end([T.errorEnd]);
     return listen(c, [T.error, cfg.nextPrompt], n + 1);
   }
-  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([row.answer, lastLine(rules.per)]);
-  if ((await callCount(env, callId)) >= rules.perCall) return end([row.answer, T.callMax]);
-  return listen(c, [row.answer, cfg.nextPrompt], n + 1);
+  const answer = row.audio ? { file: row.audio } : row.answer;
+  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([answer, lastLine(rules.per)]);
+  if ((await callCount(env, callId)) >= rules.perCall) return end([answer, T.callMax]);
+  return listen(c, [answer, cfg.nextPrompt], n + 1);
 }
