@@ -38,19 +38,29 @@ export async function ask({ key, cfg, instructions, question, history = [], fetc
   }
   contents.push({ role: 'user', parts: [{ text: question }] });
   const generationConfig = { temperature: cfg.temperature };
-  if (cfg.noThinking && /2\.5-flash/.test(cfg.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  let res;
-  try {
-    res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText(instructions, cfg) }] }, contents, generationConfig }),
-      signal: AbortSignal.timeout(cfg.timeoutSec * 1000),
-    });
-  } catch (e) {
-    throw new AiError(e?.name === 'TimeoutError' ? 'Gemini לא ענה בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+  // Fast answers: 2.5 models turn thinking off with a budget of 0, newer ones take a low thinking level.
+  // A model that refuses the setting is asked again without it.
+  if (cfg.noThinking) generationConfig.thinkingConfig = /2\.5-/.test(cfg.model) ? { thinkingBudget: 0 } : /^gemini-[3-9]|latest/.test(cfg.model) ? { thinkingLevel: 'low' } : undefined;
+  if (!generationConfig.thinkingConfig) delete generationConfig.thinkingConfig;
+  const deadline = Date.now() + cfg.timeoutSec * 1000;
+  const send = async () => {
+    try {
+      const res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText(instructions, cfg) }] }, contents, generationConfig }),
+        signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
+      });
+      return { res, data: await res.json().catch(() => ({})) };
+    } catch (e) {
+      throw new AiError(e?.name === 'TimeoutError' ? 'Gemini לא ענה בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
+    }
+  };
+  let { res, data } = await send();
+  if (res.status === 400 && generationConfig.thinkingConfig && /think/i.test(data?.error?.message || '')) {
+    delete generationConfig.thinkingConfig;
+    ({ res, data } = await send());
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
   if (data.promptFeedback?.blockReason) throw new AiError(`Gemini חסם את השאלה (${data.promptFeedback.blockReason})`);
   const cand = data.candidates?.[0];
@@ -58,6 +68,8 @@ export async function ask({ key, cfg, instructions, question, history = [], fetc
   if (!text) throw new AiError(`Gemini לא החזיר תשובה${cand?.finishReason ? ` (${cand.finishReason})` : ''}`);
   return { text: shorten(text, cfg.maxChars), tokens: data.usageMetadata?.totalTokenCount || 0 };
 }
+
+const NOT_CHAT = /image|tts|banana|lyria|robotics|computer-use|transcribe|embedding|aqa|antigravity|deep-research|customtools|veo|imagen/i;
 
 /** The models this key can use for generateContent: [{ id, name, description }]. */
 export async function listModels(key, fetchImpl = fetch) {
@@ -75,6 +87,7 @@ export async function listModels(key, fetchImpl = fetch) {
     if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
     for (const m of data.models || []) {
       if (!(m.supportedGenerationMethods || []).includes('generateContent')) continue;
+      if (NOT_CHAT.test(String(m.name || ''))) continue; // image, speech, music … models cannot answer a question
       out.push({ id: String(m.name || '').replace(/^models\//, ''), name: m.displayName || '', description: m.description || '' });
     }
     page = data.nextPageToken;

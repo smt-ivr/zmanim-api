@@ -100,7 +100,7 @@ export const DEFAULTS = {
   perCall: 5,             // questions in one call
   sayRemaining: true,     // say how many questions are left at the start of a call
   instructions: DEFAULT_INSTRUCTIONS,
-  model: 'gemini-2.5-flash',
+  model: 'gemini-3.8-flash',
   noThinking: true,       // faster answers (only models that support turning thinking off)
   temperature: 0.7,
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
@@ -111,6 +111,9 @@ export const DEFAULTS = {
   lang: 'he-IL',
   greeting: 'שלום. אמרו את שאלתכם לאחר הצליל',
   nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל. לסיום ניתן לנתק',
+  holdMusic: 'default',   // while waiting for the answer: off | default (the system's hold music) | custom (holdName)
+  holdName: '',           // a hold-music name defined in Yemot
+  holdContinue: true,     // continue the music where it stopped, instead of from the start, on every question
 };
 
 const int = (v, lo, hi, dflt) => (v !== '' && v !== null && Number.isInteger(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : dflt);
@@ -140,6 +143,9 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     lang: /^[a-z]{2}(-[A-Z]{2})?$/.test(String(c.lang ?? '')) ? String(c.lang) : base.lang,
     greeting: text(c.greeting, 500, base.greeting),
     nextPrompt: text(c.nextPrompt, 500, base.nextPrompt),
+    holdMusic: ['off', 'default', 'custom'].includes(c.holdMusic) ? c.holdMusic : base.holdMusic,
+    holdName: typeof c.holdName === 'string' ? c.holdName.replace(/[^\p{L}\p{N}_\- ]/gu, '').trim().slice(0, 60) : base.holdName,
+    holdContinue: bool(c.holdContinue, base.holdContinue),
   };
 }
 
