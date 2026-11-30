@@ -6,6 +6,7 @@ import {
 } from './data.js';
 import { AiError, ask, listModels, systemText } from './gemini.js';
 import { checkToken as checkYemot, YemotError } from './yemot.js';
+import { ADMIN_NOTE, adminFunctions } from './tools.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const body = (req) => req.json().catch(() => ({}));
@@ -37,7 +38,7 @@ const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
 
 /** A phone with its effective rules and its use in the current window. */
 async function phoneView(env, cfg, phone, row, stats) {
-  const rules = rulesFor(cfg, row);
+  const rules = rulesFor(cfg, row, phone);
   return {
     phone,
     name: row?.name || '',
@@ -174,12 +175,13 @@ const ROUTES = [
     if (!question) throw new HttpError(400, 'כתבו שאלה');
     const cfg = b.config ? cleanConfig(b.config, await getConfig(env)) : await getConfig(env);
     const phone = b.phone ? phoneParam(String(b.phone)) : null;
-    const rules = rulesFor(cfg, phone ? await getPhone(env, phone) : null);
+    const rules = rulesFor(cfg, phone ? await getPhone(env, phone) : null, phone);
     const history = (Array.isArray(b.history) ? b.history : []).slice(-10).map((h) => ({ question: String(h.question ?? ''), answer: String(h.answer ?? '') }));
     const t0 = Date.now();
     try {
-      const r = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question, history, fetchImpl: ctx.fetchImpl });
-      return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(rules.instructions, cfg), allowed: rules.allowed });
+      const instructions = rules.admin ? [rules.instructions, ADMIN_NOTE].filter(Boolean).join('\n\n') : rules.instructions;
+      const r = await ask({ key: await geminiKey(env), cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, search: cfg.webSearch, functions: rules.admin ? adminFunctions(env, `test:${phone}`) : null });
+      return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(instructions, cfg), actions: r.actions, allowed: rules.allowed });
     } catch (e) {
       if (e instanceof AiError) throw new HttpError(502, e.message);
       throw e;

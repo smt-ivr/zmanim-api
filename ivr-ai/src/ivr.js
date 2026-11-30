@@ -7,6 +7,7 @@
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
 import { ask } from './gemini.js';
+import { ADMIN_NOTE, adminFunctions } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
@@ -93,7 +94,7 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {})
     if (!cfg.enabled) return reply(end([T.closed]));
     const phone = normalizePhone(p.ApiPhone);
     if (!phone) return reply(end([T.noPhone]));
-    const rules = rulesFor(cfg, await getPhone(env, phone));
+    const rules = rulesFor(cfg, await getPhone(env, phone), phone);
     if (!rules.allowed) return reply(end([T.denied]));
     const c = { env, p, cfg, phone, rules, fetchImpl, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     const q = lastQuestion(p);
@@ -141,7 +142,11 @@ async function onQuestion(c, { n, value }) {
   let row;
   try {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
-    const r = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question: value, audio, history, fetchImpl: c.fetchImpl });
+    const r = await ask({
+      key: await geminiKey(env), cfg, question: value, audio, history, fetchImpl: c.fetchImpl, search: cfg.webSearch,
+      instructions: rules.admin ? [rules.instructions, ADMIN_NOTE].filter(Boolean).join('\n\n') : rules.instructions,
+      functions: rules.admin ? adminFunctions(env, c.phone) : null,
+    });
     const question = record ? r.question : value;
     row = question ? { status: 'ok', question, answer: r.text, error: null, tokens: r.tokens } : { status: 'empty', question: '', answer: '', error: null, tokens: r.tokens };
   } catch (e) {
