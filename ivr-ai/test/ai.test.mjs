@@ -26,9 +26,13 @@ const call = (env, params, fetchImpl) => handleIvr(new Request('https://x/talk?'
 
 async function admin(env, method, path, body, token) {
   const req = new Request('https://x/api/' + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
-  const res = await handleAdmin(req, env, path.split('?')[0], { fetchImpl: fakeGemini() });
+  const res = await handleAdmin(req, env, path.split('?')[0], { fetchImpl: path === 'models' ? fakeModels : fakeGemini() });
   return { status: res.status, data: await res.json() };
 }
+const fakeModels = async () => new Response(JSON.stringify({ models: [
+  { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+  { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+] }));
 const loginToken = async (env) => (await admin(env, 'POST', 'login', { password: '1631' })).data.token;
 
 test('tts splits sentences and removes Yemot syntax characters', () => {
@@ -122,4 +126,8 @@ test('admin: wrong password, test endpoint, gemini key masking', async () => {
   assert.match(t.data.answer, /תשובה 1/);
   assert.equal((await admin(env, 'GET', 'gemini', null, token)).data.masked, 'test…ghij');
   assert.equal((await admin(env, 'GET', 'summary', null, token)).data.has_key, true);
+  assert.deepEqual((await admin(env, 'GET', 'models', null, token)).data.map((m) => m.id), ['gemini-2.5-flash']);
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: 'AQ.Ab8RN6Kx_y-z.123456789' }, token)).status, 200);
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: '"AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"' }, token)).data.masked, 'AIza…tUvW');
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: 'has space in it 12345' }, token)).status, 400);
 });

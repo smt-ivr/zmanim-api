@@ -58,3 +58,27 @@ export async function ask({ key, cfg, instructions, question, history = [], fetc
   if (!text) throw new AiError(`Gemini לא החזיר תשובה${cand?.finishReason ? ` (${cand.finishReason})` : ''}`);
   return { text: shorten(text, cfg.maxChars), tokens: data.usageMetadata?.totalTokenCount || 0 };
 }
+
+/** The models this key can use for generateContent: [{ id, name, description }]. */
+export async function listModels(key, fetchImpl = fetch) {
+  if (!key) throw new AiError('לא הוגדר מפתח Gemini');
+  const out = [];
+  let page = '';
+  for (let i = 0; i < 10; i++) {
+    let res;
+    try {
+      res = await fetchImpl(`${ENDPOINT.slice(0, -1)}?pageSize=1000${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(15000) });
+    } catch (e) {
+      throw new AiError(`אין חיבור ל-Gemini: ${e?.message || e}`);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || res.statusText || 'שגיאה'}`);
+    for (const m of data.models || []) {
+      if (!(m.supportedGenerationMethods || []).includes('generateContent')) continue;
+      out.push({ id: String(m.name || '').replace(/^models\//, ''), name: m.displayName || '', description: m.description || '' });
+    }
+    page = data.nextPageToken;
+    if (!page) break;
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}

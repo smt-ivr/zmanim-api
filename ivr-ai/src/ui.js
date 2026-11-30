@@ -605,7 +605,8 @@ async function viewSetup() {
     (g.source === 'db' ? '<button type="button" class="btn danger" id="gdel">' + ic('trash') + ' מחיקה</button>' : '') + '</form></div></div>' +
 
     '<form id="mf" class="card"><div class="card-h"><h3>' + ic('spark') + ' המודל והתשובות</h3></div><div class="card-b"><div class="grid2">' +
-    '<label class="f">מודל<input name="model" dir="ltr" list="models" value="' + esc(c.model) + '"><datalist id="models"><option value="gemini-2.5-flash"><option value="gemini-2.5-flash-lite"><option value="gemini-2.5-pro"></datalist></label>' +
+    '<label class="f">מודל<span class="row"><select name="model" id="msel" class="grow" dir="ltr"><option value="' + esc(c.model) + '">' + esc(c.model) + '</option></select>' +
+    '<button type="button" class="btn sm" id="mload"' + (g.has_key ? '' : ' disabled title="קודם שומרים מפתח"') + '>' + ic('reset') + ' טעינת מודלים</button></span><span class="hint" id="mhint" style="margin:0"></span></label>' +
     '<label class="f">אורך תשובה מקסימלי (תווים)<input name="maxChars" type="number" min="50" max="4000" value="' + c.maxChars + '"></label>' +
     '<label class="f">יצירתיות (0 עד 2)<input name="temperature" type="number" min="0" max="2" step="0.1" value="' + c.temperature + '"></label>' +
     '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
@@ -636,12 +637,26 @@ async function viewSetup() {
     if (!(await ask({ title: 'מחיקת המפתח', text: 'בלי מפתח השלוחה לא תוכל לענות.', ok: 'מחיקה', danger: true }))) return;
     try { await api('gemini', { method: 'DELETE' }); toast('נמחק'); viewSetup().catch(fail); } catch (err) { fail(err); }
   };
+  const loadModels = async (quiet) => {
+    const btn = $('#mload'); btn.disabled = true;
+    try {
+      const list = await api('models');
+      const cur = $('#msel').value;
+      const ids = list.map((m) => m.id);
+      if (!ids.includes(cur)) list.unshift({ id: cur, name: 'הנוכחי' });
+      $('#msel').innerHTML = list.map((m) => '<option value="' + esc(m.id) + '"' + (m.id === cur ? ' selected' : '') + '>' + esc(m.id) + (m.name && m.name !== m.id ? ' · ' + esc(m.name) : '') + '</option>').join('');
+      $('#mhint').textContent = ids.length + ' מודלים זמינים במפתח. בוחרים ולוחצים שמירה';
+    } catch (err) { $('#mhint').textContent = err.message; if (!quiet) fail(err); }
+    btn.disabled = false;
+  };
+  $('#mload').onclick = () => loadModels(false);
+  if (g.has_key) loadModels(true);
   $('#mf').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
       await api('config', { method: 'PUT', body: {
-        model: f.get('model').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
+        model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
         noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
       } });
       toast('נשמר');
