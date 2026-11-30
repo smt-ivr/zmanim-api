@@ -345,3 +345,9 @@ test('every function declaration is well formed (each parameter has a name and a
   }
   assert.ok(f.declarations.find((d) => d.name === 'set_settings').parameters.properties.voice.enum.includes('gemini'));
 });
+
+test('music: with words sung by men only, or instrumental', async () => {
+  const { musicRules } = await import('../src/gemini.js');
+  assert.match(musicRules({ musicVocals: 'male' }, 'שלום עליכם'), /male voices only[\s\S]*No female voices[\s\S]*Lyrics \(sing these words\): שלום עליכם/);
+  assert.equal(musicRules({ musicVocals: 'none' }, 'x'), 'Instrumental only, no vocals, no singing.');
+});
