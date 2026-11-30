@@ -21,6 +21,17 @@ const optInt = (v, lo, hi, what) => {
   return n;
 };
 
+/** The extension's ext.ini in Yemot: the link and key, and the hold music while Gemini answers. */
+export function extIni(cfg, key, link) {
+  const lines = ['type=api', `api_link=${link}`, `api_add_0=key=${key}`, 'api_hangup_send=no'];
+  if (cfg.holdMusic !== 'off') {
+    lines.push('api_wait_answer_music_on_hold=yes');
+    if (cfg.holdMusic === 'custom' && cfg.holdName) lines.push(`api_wait_answer_music_on_hold_different=${cfg.holdName}`);
+    if (cfg.holdContinue) lines.push('api_wait_answer_music_on_hold_continue_all_sends=yes');
+  }
+  return lines.join('\n');
+}
+
 const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
 
 /** A phone with its effective rules and its use in the current window. */
@@ -175,6 +186,7 @@ const ROUTES = [
   }],
 
   ['GET', /^setup$/, async (env) => json({ key: await getKey(env) })],
+  ['GET', /^ini$/, async (env, req, url) => json({ ini: extIni(await getConfig(env), await getKey(env), url.searchParams.get('link') || '') })],
   ['POST', /^setup\/rotate$/, async (env) => json({ key: await rotateKey(env) })],
 ];
 

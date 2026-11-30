@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { handleAdmin } from '../src/admin.js';
-import { getKey, init, putSetting } from '../src/data.js';
+import { extIni, handleAdmin } from '../src/admin.js';
+import { DEFAULTS, getKey, init, putSetting } from '../src/data.js';
 import { shorten } from '../src/gemini.js';
 import { handleIvr, tts } from '../src/ivr.js';
 import { D1Shim } from './d1-shim.mjs';
@@ -130,4 +130,25 @@ test('admin: wrong password, test endpoint, gemini key masking', async () => {
   assert.equal((await admin(env, 'PUT', 'gemini', { key: 'AQ.Ab8RN6Kx_y-z.123456789' }, token)).status, 200);
   assert.equal((await admin(env, 'PUT', 'gemini', { key: '"AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"' }, token)).data.masked, 'AIza…tUvW');
   assert.equal((await admin(env, 'PUT', 'gemini', { key: 'has space in it 12345' }, token)).status, 400);
+});
+
+test('ext.ini includes the hold music', () => {
+  assert.match(extIni(DEFAULTS, 'k', 'https://x/talk'), /api_wait_answer_music_on_hold=yes\napi_wait_answer_music_on_hold_continue_all_sends=yes$/);
+  assert.match(extIni({ ...DEFAULTS, holdMusic: 'custom', holdName: 'שקט1', holdContinue: false }, 'k', 'l'), /api_wait_answer_music_on_hold_different=שקט1$/);
+  assert.doesNotMatch(extIni({ ...DEFAULTS, holdMusic: 'off' }, 'k', 'l'), /music/);
+});
+
+test('fast mode: a model that refuses the thinking setting is asked again without it', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'config', { model: 'gemini-3.5-flash' }, token);
+  const bodies = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    if (b.generationConfig.thinkingConfig) return new Response(JSON.stringify({ error: { message: 'thinking_level is not supported' } }), { status: 400 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'בסדר' }] } }] }));
+  };
+  assert.match(await call(env, { key, ApiPhone: '0506666666', ApiCallId: 't', q1: 'x' }, f), /^read=t-בסדר/);
+  assert.deepEqual(bodies[0].generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+  assert.equal(bodies.length, 2);
 });

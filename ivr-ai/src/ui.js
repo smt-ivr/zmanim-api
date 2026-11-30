@@ -596,7 +596,7 @@ async function viewTest() {
 async function viewSetup() {
   const [{ config: c }, g, s] = await Promise.all([api('config'), api('gemini'), api('setup')]);
   const link = location.origin + BASE + 'talk';
-  const ini = ['type=api', 'api_link=' + link, 'api_add_0=key=' + s.key, 'api_hangup_send=no'].join('\n');
+  const ini = (await api('ini?link=' + encodeURIComponent(link))).ini;
   const main = $('#main');
   main.innerHTML =
     '<div class="card"><div class="card-h"><h3>' + ic('key') + ' מפתח Gemini</h3>' + (g.has_key ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' מוגדר ' + esc(g.masked) + (g.source === 'env' ? ' (מהגדרות השרת)' : '') + '</span>' : '<span class="chip danger">לא מוגדר</span>') + '</div><div class="card-b">' +
@@ -610,13 +610,18 @@ async function viewSetup() {
     '<label class="f">אורך תשובה מקסימלי (תווים)<input name="maxChars" type="number" min="50" max="4000" value="' + c.maxChars + '"></label>' +
     '<label class="f">יצירתיות (0 עד 2)<input name="temperature" type="number" min="0" max="2" step="0.1" value="' + c.temperature + '"></label>' +
     '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
-    sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה" (במודלי flash 2.5). מומלץ בטלפון') +
+    sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
     '<label class="f">שפת הזיהוי<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<label class="f">שקט שמסיים את השאלה (שניות)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
     '<label class="f">אורך שאלה מקסימלי (שניות)<input name="maxRecordSec" type="number" min="5" max="120" value="' + c.maxRecordSec + '"></label>' +
-    '</div></div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button></div></form>' +
+    '</div><div class="section-t">' + ic('today') + ' מוזיקה בהמתנה לתשובה</div><div class="grid2">' +
+    '<label class="f">מה שומעים בזמן ש-AI חושב<select name="holdMusic" id="hm">' + [['default', 'המוזיקה בהמתנה של המערכת'], ['custom', 'מוזיקה בהמתנה בשם מסוים'], ['off', 'שקט']].map(([v, t]) => '<option value="' + v + '"' + (c.holdMusic === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f" id="hnw"' + (c.holdMusic === 'custom' ? '' : ' hidden') + '>שם המוזיקה בהמתנה בימות המשיח<input name="holdName" maxlength="60" value="' + esc(c.holdName) + '"></label>' +
+    sw('holdContinue', c.holdContinue, 'להמשיך מאיפה שנעצרה', 'בכל שאלה בשיחה המוזיקה ממשיכה, ולא מתחילה מההתחלה') +
+    '</div><p class="hint">המוזיקה מוגדרת בשלוחה בימות המשיח. אחרי שינוי כאן מעתיקים שוב את ה-ext.ini שלמטה לשלוחה.</p>' +
+    '</div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button></div></form>' +
 
     '<div class="card"><div class="card-h"><h3>' + ic('phone') + ' הגדרת השלוחה בימות המשיח</h3><button class="btn sm" id="cp">' + ic('copy') + ' העתקה</button></div><div class="card-b">' +
     '<p class="hint" style="margin-top:0">יוצרים שלוחה חדשה ומדביקים ב-ext.ini שלה. כל השאר נקבע כאן בממשק.</p><pre id="ini">' + esc(ini) + '</pre>' +
@@ -650,6 +655,7 @@ async function viewSetup() {
     btn.disabled = false;
   };
   $('#mload').onclick = () => loadModels(false);
+  $('#hm').onchange = (e) => { $('#hnw').hidden = e.target.value !== 'custom'; };
   if (g.has_key) loadModels(true);
   $('#mf').onsubmit = async (e) => {
     e.preventDefault();
@@ -658,7 +664,9 @@ async function viewSetup() {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
         noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        holdMusic: f.get('holdMusic'), holdName: f.get('holdName') || '', holdContinue: f.has('holdContinue'),
       } });
+      $('#ini').textContent = (await api('ini?link=' + encodeURIComponent(link))).ini;
       toast('נשמר');
     } catch (err) { fail(err); }
   };
