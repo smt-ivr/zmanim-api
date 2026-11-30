@@ -7,6 +7,7 @@
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
 import { ask } from './gemini.js';
+import { base64, download, recName, REC_FOLDER, remove, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
 /** Characters Yemot treats as syntax, and markup the model may still write. */
@@ -20,9 +21,17 @@ const msg = (lines) => lines.flatMap(tts).join('.');
 const end = (lines) => { const s = msg(lines); return s ? `id_list_message=${s}&` : '&'; };
 
 /** Speech read: name, re-enter, voice, language, allow keys (no), max digits, record engine, silence, max seconds. */
-function listen(cfg, lines, name) {
+/**
+ * Asks for a spoken question. Voice mode: name, re-enter, voice, language, allow keys (no), max digits, record engine,
+ * silence, max seconds. Record mode (no speech-recognition units): name, re-enter, record, folder, file name,
+ * # saves at once (no menu), not kept on hang-up, no append, min seconds, max seconds.
+ */
+function listen(c, lines, n) {
+  const { cfg } = c;
   const s = msg(lines) || 't-שאלו';
-  return `read=${s}=${[name, 'no', 'voice', cfg.lang, 'no', '', 'record', cfg.silenceSec, cfg.maxRecordSec].join(',')}`;
+  const name = `q${n}`;
+  if (cfg.listenMode === 'voice') return `read=${s}=${[name, 'no', 'voice', cfg.lang, 'no', '', 'record', cfg.silenceSec, cfg.maxRecordSec].join(',')}`;
+  return `read=${s}=${[name, 'no', 'record', REC_FOLDER, recName(c.callId, n), 'no', 'no', 'no', 1, cfg.maxRecordSec].join(',')}`;
 }
 
 const T = {
@@ -97,13 +106,17 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {})
 
 async function start(c) {
   const { cfg, rules } = c;
+  if (cfg.listenMode !== 'voice' && !(await yemotToken(c.env))) {
+    console.error('[ivr-ai] record mode needs a Yemot token (admin page)');
+    return end([T.errorEnd]);
+  }
   const lines = [cfg.greeting];
   if (rules.maxQ > 0) {
     const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
     if (used >= rules.maxQ) return end([limitLine(rules.per)]);
     if (cfg.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
   }
-  return listen(cfg, lines, 'q1');
+  return listen(c, lines, 1);
 }
 
 const callCount = async (env, callId) => (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'ok'`, callId)).n;
@@ -114,10 +127,7 @@ async function onQuestion(c, { n, value }) {
   const saved = await first(env, `SELECT * FROM ai_messages WHERE call_id = ? AND q_name = ?`, callId, name);
   if (saved) return after(c, n, saved); // Yemot repeated the request
 
-  if (isEmpty(value)) {
-    if (n > 1 && isEmpty(String(c.p[`q${n - 1}`] ?? '').trim())) return end([T.bye]);
-    return listen(cfg, [T.notHeard, n > 1 ? cfg.nextPrompt : cfg.greeting], `q${n + 1}`);
-  }
+  if (isEmpty(value)) return notHeard(c, n);
   if ((await callCount(env, callId)) >= rules.perCall) return end([T.callMax]);
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([limitLine(rules.per)]);
 
@@ -125,28 +135,43 @@ async function onQuestion(c, { n, value }) {
     ? await all(env, `SELECT question, answer FROM ai_messages WHERE call_id = ? AND status = 'ok' ORDER BY id`, callId)
     : [];
   const t0 = Date.now();
+  const record = cfg.listenMode !== 'voice';
+  const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
+  const token = record ? await yemotToken(env) : null;
   let row;
   try {
-    const { text, tokens } = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question: value, history, fetchImpl: c.fetchImpl });
-    row = { status: 'ok', answer: text, error: null, tokens };
+    const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
+    const r = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question: value, audio, history, fetchImpl: c.fetchImpl });
+    const question = record ? r.question : value;
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens: r.tokens } : { status: 'empty', question: '', answer: '', error: null, tokens: r.tokens };
   } catch (e) {
-    console.error('[ivr-ai] gemini', e?.message || e);
-    row = { status: 'error', answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
+    console.error('[ivr-ai] answer', e?.message || e);
+    row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
   }
+  if (record && token) await remove(token, path, c.fetchImpl);
   await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT DO NOTHING`, callId, name, c.phone, value.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec());
+    ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec());
   return after(c, n, row);
+}
+
+/** Nothing was asked: try once more, then end the call. */
+async function notHeard(c, n) {
+  const prev = n > 1 && (isEmpty(String(c.p[`q${n - 1}`] ?? '').trim()) ||
+    (await first(c.env, `SELECT 1 AS x FROM ai_messages WHERE call_id = ? AND q_name = ? AND status = 'empty'`, c.callId, `q${n - 1}`)));
+  if (prev) return end([T.bye]);
+  return listen(c, [T.notHeard, n > 1 ? c.cfg.nextPrompt : c.cfg.greeting], n + 1);
 }
 
 /** What the caller hears after a question: the answer, then another question if the limits allow. */
 async function after(c, n, row) {
   const { env, cfg, rules, callId } = c;
+  if (row.status === 'empty') return notHeard(c, n);
   if (row.status !== 'ok') {
     const errors = (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'error'`, callId)).n;
     if (errors >= 2) return end([T.errorEnd]);
-    return listen(cfg, [T.error, cfg.nextPrompt], `q${n + 1}`);
+    return listen(c, [T.error, cfg.nextPrompt], n + 1);
   }
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([row.answer, lastLine(rules.per)]);
   if ((await callCount(env, callId)) >= rules.perCall) return end([row.answer, T.callMax]);
-  return listen(cfg, [row.answer, cfg.nextPrompt], `q${n + 1}`);
+  return listen(c, [row.answer, cfg.nextPrompt], n + 1);
 }

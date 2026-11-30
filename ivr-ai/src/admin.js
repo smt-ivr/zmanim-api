@@ -5,6 +5,7 @@ import {
   perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
 import { AiError, ask, listModels, systemText } from './gemini.js';
+import { checkToken as checkYemot, YemotError } from './yemot.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const body = (req) => req.json().catch(() => ({}));
@@ -185,6 +186,18 @@ const ROUTES = [
     }
   }],
 
+  ['GET', /^yemot$/, async (env) => {
+    const db = await getSetting(env, 'yemot_token');
+    return json({ has_token: !!(db || env.YEMOT_TOKEN), source: db ? 'db' : env.YEMOT_TOKEN ? 'env' : null, masked: mask(db || env.YEMOT_TOKEN || '') });
+  }],
+  ['PUT', /^yemot$/, async (env, req, url, m, ctx) => {
+    const token = String((await body(req)).token ?? '').trim();
+    if (!/^[\x21-\x7e]{6,300}$/.test(token)) throw new HttpError(400, 'הטוקן לא תקין');
+    try { await checkYemot(token, ctx.fetchImpl); } catch (e) { if (e instanceof YemotError) throw new HttpError(400, e.message); throw e; }
+    await putSetting(env, 'yemot_token', token);
+    return json({ ok: true, masked: mask(token) });
+  }],
+  ['DELETE', /^yemot$/, async (env) => { await delSetting(env, 'yemot_token'); return json({ ok: true }); }],
   ['GET', /^setup$/, async (env) => json({ key: await getKey(env) })],
   ['GET', /^ini$/, async (env, req, url) => json({ ini: extIni(await getConfig(env), await getKey(env), url.searchParams.get('link') || '') })],
   ['POST', /^setup\/rotate$/, async (env) => json({ key: await rotateKey(env) })],

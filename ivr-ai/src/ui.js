@@ -606,7 +606,7 @@ function holdValue(v, other) {
   return { holdMusic: 'custom', holdName: v === 'other' ? String(other || '').trim() : v };
 }
 async function viewSetup() {
-  const [{ config: c }, g, s] = await Promise.all([api('config'), api('gemini'), api('setup')]);
+  const [{ config: c }, g, s, y] = await Promise.all([api('config'), api('gemini'), api('setup'), api('yemot')]);
   const link = location.origin + BASE + 'talk';
   const ini = (await api('ini?link=' + encodeURIComponent(link))).ini;
   const main = $('#main');
@@ -615,6 +615,11 @@ async function viewSetup() {
     '<p class="hint" style="margin-top:0">מפתח API של Google AI Studio (נוצר ב-aistudio.google.com, בלחיצה על Get API key). הוא נשמר בשרת ולא מוצג שוב בשלמותו.</p>' +
     '<form id="gf" class="row" style="margin-top:10px"><input id="gk" class="grow" dir="ltr" placeholder="AIza…" autocomplete="off"><button class="btn primary">' + ic('check') + ' שמירה</button>' +
     (g.source === 'db' ? '<button type="button" class="btn danger" id="gdel">' + ic('trash') + ' מחיקה</button>' : '') + '</form></div></div>' +
+
+    '<div class="card"><div class="card-h"><h3>' + ic('phone') + ' טוקן ימות המשיח</h3>' + (y.has_token ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' מוגדר ' + esc(y.masked) + '</span>' : '<span class="chip ' + (c.listenMode === 'voice' ? '' : 'danger') + '">לא מוגדר</span>') + '</div><div class="card-b">' +
+    '<p class="hint" style="margin-top:0">כדי להוריד את הקלטת השאלה ולשלוח אותה ל-Gemini (במצב "הקלטה ושליחה ל-Gemini"). כותבים <code>מספר מערכת:סיסמה</code>, או מפתח API של ימות המשיח. ההקלטה נמחקת מימות המשיח מיד אחרי שנשלחה.</p>' +
+    '<form id="yf" class="row" style="margin-top:10px"><input id="yt" class="grow" dir="ltr" placeholder="0771234567:password" autocomplete="off"><button class="btn primary">' + ic('check') + ' שמירה ובדיקה</button>' +
+    (y.source === 'db' ? '<button type="button" class="btn danger" id="ydel">' + ic('trash') + ' מחיקה</button>' : '') + '</form></div></div>' +
 
     '<form id="mf" class="card"><div class="card-h"><h3>' + ic('spark') + ' המודל והתשובות</h3></div><div class="card-b"><div class="grid2">' +
     '<label class="f">מודל<span class="row"><select name="model" id="msel" class="grow" dir="ltr"><option value="' + esc(c.model) + '">' + esc(c.model) + '</option></select>' +
@@ -625,8 +630,9 @@ async function viewSetup() {
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
-    '<label class="f">שפת הזיהוי<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
-    '<label class="f">שקט שמסיים את השאלה (שניות)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
+    '<label class="f">איך מקבלים את השאלה<select name="listenMode"><option value="record"' + (c.listenMode !== 'voice' ? ' selected' : '') + '>הקלטה ושליחה ל-Gemini (בלי יחידות זיהוי דיבור)</option><option value="voice"' + (c.listenMode === 'voice' ? ' selected' : '') + '>זיהוי דיבור של ימות המשיח (עולה יחידות)</option></select></label>' +
+    '<label class="f">שפת הזיהוי (רק בזיהוי דיבור)<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f">שקט שמסיים את השאלה (שניות, רק בזיהוי דיבור)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
     '<label class="f">אורך שאלה מקסימלי (שניות)<input name="maxRecordSec" type="number" min="5" max="120" value="' + c.maxRecordSec + '"></label>' +
     '</div><div class="section-t">' + ic('today') + ' מוזיקה בהמתנה לתשובה</div><div class="grid2">' +
     '<label class="f">מה שומעים בזמן ש-AI חושב<select name="hold" id="hm">' + holdOptions(c) + '</select></label>' +
@@ -646,6 +652,15 @@ async function viewSetup() {
 
     '<div class="card"><div class="card-h"><h3>' + ic('trash') + ' מחיקת היסטוריה</h3></div><div class="card-b row"><span class="grow muted small">מוחק את כל השאלות והתשובות. המונים של כל הטלפונים מתאפסים.</span><button class="btn danger" id="wipe">מחיקת כל השיחות</button></div></div>';
 
+  $('#yf').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try { await api('yemot', { method: 'PUT', body: { token: $('#yt').value.trim() } }); toast('הטוקן נשמר ונבדק'); viewSetup().catch(fail); } catch (err) { fail(err); btn.disabled = false; }
+  };
+  if ($('#ydel')) $('#ydel').onclick = async () => {
+    if (!(await ask({ title: 'מחיקת הטוקן', text: 'במצב הקלטה, בלי טוקן השלוחה לא תוכל לענות.', ok: 'מחיקה', danger: true }))) return;
+    try { await api('yemot', { method: 'DELETE' }); toast('נמחק'); viewSetup().catch(fail); } catch (err) { fail(err); }
+  };
   $('#gf').onsubmit = async (e) => {
     e.preventDefault();
     try { await api('gemini', { method: 'PUT', body: { key: $('#gk').value.trim() } }); toast('המפתח נשמר'); viewSetup().catch(fail); } catch (err) { fail(err); }
@@ -675,7 +690,7 @@ async function viewSetup() {
     try {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
-        noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
         ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });
       $('#ini').textContent = (await api('ini?link=' + encodeURIComponent(link))).ini;

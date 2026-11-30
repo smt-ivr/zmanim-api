@@ -106,11 +106,12 @@ export const DEFAULTS = {
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
   timeoutSec: 20,
   history: true,          // the AI sees the earlier questions and answers of the same call
-  silenceSec: 3,          // silence that ends a spoken question
+  listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
+  silenceSec: 3,          // silence that ends a spoken question (voice mode only)
   maxRecordSec: 30,       // the longest spoken question
   lang: 'he-IL',
-  greeting: 'שלום. אמרו את שאלתכם לאחר הצליל',
-  nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל. לסיום ניתן לנתק',
+  greeting: 'שלום. אמרו את שאלתכם לאחר הצליל, ובסיום הקישו סולמית',
+  nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל ובסיום הקישו סולמית. לסיום השיחה ניתן לנתק',
   holdMusic: 'custom',    // while waiting for the answer: off | default (the system's hold music) | custom (holdName)
   holdName: 'ztomao',     // a Yemot hold-music name (built-in: ztomao = צמאה, Vocal …, or one of the system's own)
   holdContinue: true,     // continue the music where it stopped, instead of from the start, on every question
@@ -138,6 +139,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     maxChars: int(c.maxChars, 50, 4000, base.maxChars),
     timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
     history: bool(c.history, base.history),
+    listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,
     silenceSec: int(c.silenceSec, 1, 10, base.silenceSec),
     maxRecordSec: int(c.maxRecordSec, 5, 120, base.maxRecordSec),
     lang: /^[a-z]{2}(-[A-Z]{2})?$/.test(String(c.lang ?? '')) ? String(c.lang) : base.lang,
