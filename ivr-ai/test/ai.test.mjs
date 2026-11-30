@@ -122,4 +122,7 @@ test('admin: wrong password, test endpoint, gemini key masking', async () => {
   assert.match(t.data.answer, /תשובה 1/);
   assert.equal((await admin(env, 'GET', 'gemini', null, token)).data.masked, 'test…ghij');
   assert.equal((await admin(env, 'GET', 'summary', null, token)).data.has_key, true);
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: 'AQ.Ab8RN6Kx_y-z.123456789' }, token)).status, 200);
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: '"AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"' }, token)).data.masked, 'AIza…tUvW');
+  assert.equal((await admin(env, 'PUT', 'gemini', { key: 'has space in it 12345' }, token)).status, 400);
 });

@@ -141,8 +141,9 @@ const ROUTES = [
     return json({ has_key: !!(db || env.GEMINI_API_KEY), source: db ? 'db' : env.GEMINI_API_KEY ? 'env' : null, masked: mask(db || env.GEMINI_API_KEY || '') });
   }],
   ['PUT', /^gemini$/, async (env, req) => {
-    const key = String((await body(req)).key ?? '').trim();
-    if (!/^[\w-]{20,200}$/.test(key)) throw new HttpError(400, 'המפתח לא תקין');
+    // Any printable key without spaces (Google's key formats vary); quotes from copying are removed.
+    const key = String((await body(req)).key ?? '').trim().replace(/^["']+|["']+$/g, '');
+    if (!/^[\x21-\x7e]{10,300}$/.test(key)) throw new HttpError(400, 'המפתח לא תקין: הדביקו את המפתח בלבד, בלי רווחים');
     await putSetting(env, 'gemini_key', key);
     return json({ ok: true, masked: mask(key) });
   }],
