@@ -1,0 +1,232 @@
+// Database access, settings and the rules shared by the phone line and the admin page.
+// Tables are prefixed ai_ so they can live in a shared database (today: the zmanim database).
+export const TZ = 'Asia/Jerusalem';
+export const nowSec = () => Math.floor(Date.now() / 1000);
+
+export const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ai_logins (ip TEXT PRIMARY KEY, fails INTEGER NOT NULL, first_at INTEGER NOT NULL)`,
+  // Per-phone rules. A phone without a row follows the general settings.
+  `CREATE TABLE IF NOT EXISTS ai_phones (
+    phone TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'default',   -- default | allowed | blocked
+    max_q INTEGER,                            -- questions per period (NULL = the general setting)
+    per TEXT,                                 -- the period (NULL = the general setting)
+    per_call INTEGER,                         -- questions per call (NULL = the general setting)
+    instructions TEXT NOT NULL DEFAULT '',    -- extra instructions sent to the AI for this phone
+    instr_mode TEXT NOT NULL DEFAULT 'add',   -- add (after the general ones) | replace (instead of them)
+    reset_at INTEGER NOT NULL DEFAULT 0,      -- questions before this time do not count toward the limit
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // Every question and answer (also the history the AI sees within a call).
+  `CREATE TABLE IF NOT EXISTS ai_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    call_id TEXT NOT NULL,
+    q_name TEXT NOT NULL,                     -- the Yemot value name (q1, q2 …): one answer per question
+    phone TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',        -- ok | error (errors do not count toward the limit)
+    error TEXT,
+    ms INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ai_messages_q ON ai_messages (call_id, q_name)`,
+  `CREATE INDEX IF NOT EXISTS ai_messages_phone ON ai_messages (phone, at)`,
+  `CREATE INDEX IF NOT EXISTS ai_messages_at ON ai_messages (at)`,
+];
+
+/** The database: its own binding when this folder runs as its own Worker, otherwise the host's DB. */
+export function db(env) {
+  const d = env.AI_DB || env.DB;
+  if (!d) throw new Error('ivr-ai: no database binding (AI_DB or DB)');
+  return d;
+}
+
+const ready = new WeakMap();
+export function init(env) {
+  const d = db(env);
+  if (!ready.has(d)) ready.set(d, d.batch(SCHEMA.map((sql) => d.prepare(sql))).catch((e) => { ready.delete(d); throw e; }));
+  return ready.get(d);
+}
+
+export const all = async (env, sql, ...p) => (await db(env).prepare(sql).bind(...p).all()).results;
+export const first = (env, sql, ...p) => db(env).prepare(sql).bind(...p).first();
+export const run = (env, sql, ...p) => db(env).prepare(sql).bind(...p).run();
+
+export const getSetting = async (env, key) => (await first(env, `SELECT value FROM ai_settings WHERE key = ?`, key))?.value ?? null;
+export const putSetting = (env, key, value) =>
+  run(env, `INSERT INTO ai_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, String(value));
+export const delSetting = (env, key) => run(env, `DELETE FROM ai_settings WHERE key = ?`, key);
+
+/** "0501234567" / "972501234567" / "+972-50-123-4567" -> "0501234567"; anything else -> null. */
+export function normalizePhone(raw) {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.startsWith('972')) d = '0' + d.slice(3);
+  return /^0\d{8,9}$/.test(d) ? d : null;
+}
+
+const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+// ------------------------------------------------------------------ the key in the Yemot link
+export async function getKey(env) {
+  const k = await getSetting(env, 'ivr_key');
+  if (k) return k;
+  await run(env, `INSERT OR IGNORE INTO ai_settings (key, value) VALUES ('ivr_key', ?)`, randomHex(9));
+  return getSetting(env, 'ivr_key');
+}
+export async function rotateKey(env) {
+  const k = randomHex(9);
+  await putSetting(env, 'ivr_key', k);
+  return k;
+}
+
+// ------------------------------------------------------------------ the Gemini API key (the database, or a Worker secret)
+export async function geminiKey(env) {
+  return (await getSetting(env, 'gemini_key')) || env.GEMINI_API_KEY || null;
+}
+
+// ------------------------------------------------------------------ general settings (key "cfg", edited in the admin page)
+export const DEFAULT_INSTRUCTIONS = 'אתה עוזר טלפוני אדיב ומכבד. דבר בשפה נקייה ומכובדת. אם אינך יודע את התשובה, אמור זאת בפשטות.';
+
+export const DEFAULTS = {
+  enabled: true,
+  access: 'all',          // all = every identified caller (except blocked) | list = only phones marked "allowed"
+  maxQ: 10,               // questions per period (0 = no limit)
+  per: 'day',             // day | week | month | ever | 90m / 12h / 3d (rolling)
+  perCall: 5,             // questions in one call
+  sayRemaining: true,     // say how many questions are left at the start of a call
+  instructions: DEFAULT_INSTRUCTIONS,
+  model: 'gemini-2.5-flash',
+  noThinking: true,       // faster answers (only models that support turning thinking off)
+  temperature: 0.7,
+  maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
+  timeoutSec: 20,
+  history: true,          // the AI sees the earlier questions and answers of the same call
+  silenceSec: 3,          // silence that ends a spoken question
+  maxRecordSec: 30,       // the longest spoken question
+  lang: 'he-IL',
+  greeting: 'שלום. אמרו את שאלתכם לאחר הצליל',
+  nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל. לסיום ניתן לנתק',
+};
+
+const int = (v, lo, hi, dflt) => (v !== '' && v !== null && Number.isInteger(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : dflt);
+const num = (v, lo, hi, dflt) => (v !== '' && v !== null && Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : dflt);
+const bool = (v, dflt) => (typeof v === 'boolean' ? v : dflt);
+const text = (v, max, dflt) => (typeof v === 'string' ? v.trim().slice(0, max) : dflt);
+export const perOk = (v) => ['day', 'week', 'month', 'ever'].includes(v) || /^[1-9]\d{0,3}[mhd]$/.test(v);
+
+/** Cleans a settings object; a missing or invalid value keeps the one in `base`. */
+export function cleanConfig(c = {}, base = DEFAULTS) {
+  return {
+    enabled: bool(c.enabled, base.enabled),
+    access: ['all', 'list'].includes(c.access) ? c.access : base.access,
+    maxQ: int(c.maxQ, 0, 99999, base.maxQ),
+    per: perOk(String(c.per)) ? String(c.per) : base.per,
+    perCall: int(c.perCall, 1, 100, base.perCall),
+    sayRemaining: bool(c.sayRemaining, base.sayRemaining),
+    instructions: text(c.instructions, 8000, base.instructions),
+    model: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.model ?? '')) ? String(c.model) : base.model,
+    noThinking: bool(c.noThinking, base.noThinking),
+    temperature: num(c.temperature, 0, 2, base.temperature),
+    maxChars: int(c.maxChars, 50, 4000, base.maxChars),
+    timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
+    history: bool(c.history, base.history),
+    silenceSec: int(c.silenceSec, 1, 10, base.silenceSec),
+    maxRecordSec: int(c.maxRecordSec, 5, 120, base.maxRecordSec),
+    lang: /^[a-z]{2}(-[A-Z]{2})?$/.test(String(c.lang ?? '')) ? String(c.lang) : base.lang,
+    greeting: text(c.greeting, 500, base.greeting),
+    nextPrompt: text(c.nextPrompt, 500, base.nextPrompt),
+  };
+}
+
+export async function getConfig(env) {
+  let saved = {};
+  try { saved = JSON.parse((await getSetting(env, 'cfg')) || '{}'); } catch { saved = {}; }
+  return cleanConfig(saved, DEFAULTS);
+}
+
+export async function saveConfig(env, c) {
+  const value = cleanConfig(c, await getConfig(env));
+  await putSetting(env, 'cfg', JSON.stringify(value));
+  return value;
+}
+
+// ------------------------------------------------------------------ per-phone rules
+export const getPhone = (env, phone) => first(env, `SELECT * FROM ai_phones WHERE phone = ?`, phone);
+
+/** The rules that apply to a phone: the general settings, with what was set for this phone. */
+export function rulesFor(cfg, row) {
+  const r = row || {};
+  const allowed = r.status === 'blocked' ? false : cfg.access === 'all' ? true : r.status === 'allowed';
+  const own = String(r.instructions || '').trim();
+  return {
+    status: r.status || 'default',
+    allowed,
+    maxQ: r.max_q ?? cfg.maxQ,
+    per: r.per && perOk(r.per) ? r.per : cfg.per,
+    perCall: r.per_call ?? cfg.perCall,
+    resetAt: r.reset_at || 0,
+    instructions: r.instr_mode === 'replace' && own ? own : [cfg.instructions, own].filter(Boolean).join('\n\n'),
+  };
+}
+
+// ------------------------------------------------------------------ the time window of the limit (Israel time)
+export function parsePer(raw) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (['day', 'week', 'month', 'ever'].includes(v)) return { kind: v };
+  const m = /^(\d{1,4})([mhd])$/.exec(v);
+  if (m && +m[1] > 0) return { kind: 'rolling', n: +m[1], unit: m[2] };
+  return { kind: 'day' };
+}
+
+function parts(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23', weekday: 'short',
+  }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour, mi: +p.minute, s: +p.second, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) };
+}
+function offset(ms) {
+  const p = parts(ms);
+  return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - Math.floor(ms / 1000) * 1000;
+}
+function localMidnight(y, m, d) {
+  const guess = Date.UTC(y, m - 1, d);
+  return guess - offset(guess - offset(guess));
+}
+
+/** Start of the current window, epoch seconds. */
+export function windowStart(perRaw, nowMs = Date.now()) {
+  const per = typeof perRaw === 'string' ? parsePer(perRaw) : perRaw;
+  if (per.kind === 'ever') return 0;
+  if (per.kind === 'rolling') return Math.floor(nowMs / 1000) - per.n * { m: 60, h: 3600, d: 86400 }[per.unit];
+  const p = parts(nowMs);
+  if (per.kind === 'week') return Math.floor(localMidnight(p.y, p.m, p.d - p.dow) / 1000);
+  if (per.kind === 'month') return Math.floor(localMidnight(p.y, p.m, 1) / 1000);
+  return Math.floor(localMidnight(p.y, p.m, p.d) / 1000);
+}
+
+export const todayStart = (nowMs = Date.now()) => windowStart('day', nowMs);
+
+/** How the phone says the window. */
+export function speakPer(perRaw) {
+  const per = typeof perRaw === 'string' ? parsePer(perRaw) : perRaw;
+  if (per.kind === 'day') return 'היום';
+  if (per.kind === 'week') return 'השבוע';
+  if (per.kind === 'month') return 'החודש';
+  if (per.kind === 'ever') return '';
+  const { n, unit } = per;
+  if (unit === 'm') return n === 1 ? 'בדקה האחרונה' : `ב ${n} הדקות האחרונות`;
+  if (unit === 'h') return n === 1 ? 'בשעה האחרונה' : `ב ${n} השעות האחרונות`;
+  return n === 1 ? 'ביממה האחרונה' : `ב ${n} הימים האחרונים`;
+}
+
+/** Questions answered for a phone in its current window (after its last counter reset). */
+export async function usedQuestions(env, phone, rules, nowMs = Date.now()) {
+  const r = await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE phone = ? AND status = 'ok' AND at >= ? AND at > ?`,
+    phone, windowStart(rules.per, nowMs), rules.resetAt || -1);
+  return r.n;
+}
