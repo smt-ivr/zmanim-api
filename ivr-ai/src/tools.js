@@ -162,7 +162,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fe
     async run(name, args) {
       if (name === 'web_search') {
         if (!cfg.webSearch) throw new Error('החיפוש ברשת כבוי');
-        const r = await searchWeb({ key, cfg, query: String(args.query ?? '').slice(0, 500), fetchImpl });
+        const r = await searchWeb({ key, cfg, query: String(args.query ?? '').slice(0, 500), fetchImpl, timeoutMs: Math.min(15000, Math.max(5000, cfg.timeoutSec * 1000 - 8000)) });
         state.tokens += r.tokens;
         return { found: r.text };
       }
