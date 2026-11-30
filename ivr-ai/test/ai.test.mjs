@@ -350,6 +350,9 @@ test('music: with words sung by men only, or instrumental', async () => {
   const { musicRules } = await import('../src/gemini.js');
   assert.match(musicRules({ musicVocals: 'male' }, 'שלום עליכם'), /male voices only[\s\S]*No female voices[\s\S]*Lyrics \(sing these words\): שלום עליכם/);
   assert.equal(musicRules({ musicVocals: 'none' }, 'x'), 'Instrumental only, no vocals, no singing.');
+  assert.match(musicRules({ musicVocals: 'both' }, '', 'male'), /male voices only/); // the default
+  assert.match(musicRules({ musicVocals: 'both' }, '', 'female'), /a female singer/); // only when asked
+  assert.match(musicRules({ musicVocals: 'male' }, '', 'female'), /male voices only/); // locked to men
 });
 
 test('a regular caller cannot list or play someone else\'s files; an admin can', async () => {
