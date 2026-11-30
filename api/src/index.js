@@ -1,6 +1,7 @@
 // Entry point. Every API path lives under /api; anything else is the admin UI (static assets).
 import { handle as ivrSafed } from '../../ivr-safed/src/index.js';
 import { handle as ivrMinutes } from '../../ivr-minutes/src/index.js';
+import { handle as ivrAi } from '../../ivr-ai/src/index.js';
 import { authenticate, cleanup, requireAdmin, requirePerm, requireSuper } from './auth.js';
 import { HttpError, errorResponse, json } from './http.js';
 import { Router } from './router.js';
@@ -207,6 +208,8 @@ export default {
     if (path === '/ivr-safed' || path.startsWith('/ivr-safed/')) return ivrSafed(request);
     // Separate project living in /ivr-minutes (own folder and minutes_* tables): minutes added by phone, with its own admin page.
     if (path === '/ivr-minutes' || path.startsWith('/ivr-minutes/')) return ivrMinutes(request, env, path.slice('/ivr-minutes'.length));
+    // Separate project living in /ivr-ai (own folder and ai_* tables): questions to Google Gemini by phone, with its own admin page.
+    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return ivrAi(request, env, path.slice('/ivr-ai'.length));
 
     if (path === '/admin') return Response.redirect(`${url.origin}${(env.BASE_PATH || '').replace(/\/$/, '')}/admin/${url.search}`, 301);
     if (!path.startsWith('/api/') && path !== '/api') {

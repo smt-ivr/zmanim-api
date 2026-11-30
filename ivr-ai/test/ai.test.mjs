@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { handleAdmin } from '../src/admin.js';
+import { getKey, init, putSetting } from '../src/data.js';
+import { shorten } from '../src/gemini.js';
+import { handleIvr, tts } from '../src/ivr.js';
+import { D1Shim } from './d1-shim.mjs';
+
+async function setup() {
+  const env = { DB: new D1Shim() };
+  await init(env);
+  await putSetting(env, 'gemini_key', 'test-key-0123456789abcdefghij');
+  return { env, key: await getKey(env) };
+}
+
+/** A fake Gemini that answers "תשובה N" and records what it was sent. */
+function fakeGemini(sent = []) {
+  return async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    sent.push({ url, body, headers: opts.headers });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: `תשובה ${sent.length}. שורה שנייה` }] } }], usageMetadata: { totalTokenCount: 42 } }), { headers: { 'Content-Type': 'application/json' } });
+  };
+}
+
+const call = (env, params, fetchImpl) => handleIvr(new Request('https://x/talk?' + new URLSearchParams(params)), env, { fetchImpl }).then((r) => r.text());
+
+async function admin(env, method, path, body, token) {
+  const req = new Request('https://x/api/' + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await handleAdmin(req, env, path.split('?')[0], { fetchImpl: fakeGemini() });
+  return { status: res.status, data: await res.json() };
+}
+const loginToken = async (env) => (await admin(env, 'POST', 'login', { password: '1631' })).data.token;
+
+test('tts splits sentences and removes Yemot syntax characters', () => {
+  assert.deepEqual(tts('שלום, עולם. מה=נשמע? 3.5%'), ['t-שלום עולם', 't-מה נשמע', 't-3 נקודה 5 אחוז']);
+  assert.equal(shorten('משפט ראשון. משפט שני ארוך מאוד מאוד.', 20), 'משפט ראשון.');
+});
+
+test('wrong key is refused', async () => {
+  const { env } = await setup();
+  assert.match(await call(env, { key: 'bad', ApiPhone: '0501234567', ApiCallId: 'c1' }), /^id_list_message=t-הגישה/);
+});
+
+test('a call: greeting, question, answer, next question; history is sent', async () => {
+  const { env, key } = await setup();
+  const sent = [];
+  const f = fakeGemini(sent);
+  const base = { key, ApiPhone: '0501234567', ApiCallId: 'call1' };
+  const first = await call(env, base, f);
+  assert.match(first, /^read=t-נותרו לכם 10 שאלות היום\.t-שלום.*=q1,no,voice,he-IL,no,,record,3,30$/);
+  const second = await call(env, { ...base, q1: 'מה השעה' }, f);
+  assert.match(second, /^read=t-תשובה 1\.t-שורה שנייה\.t-לשאלה נוספת.*=q2,no,voice/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].headers['x-goog-api-key'], 'test-key-0123456789abcdefghij');
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /עוזר טלפוני/);
+  // Yemot repeats the same request: same answer, Gemini not asked again
+  assert.equal(await call(env, { ...base, q1: 'מה השעה' }, f), second);
+  assert.equal(sent.length, 1);
+  await call(env, { ...base, q1: 'מה השעה', q2: 'ומה התאריך' }, f);
+  assert.equal(sent[1].body.contents.length, 3); // earlier question + answer + the new question
+});
+
+test('limits: per period, per call, blocked, allow-list and personal instructions', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  assert.ok(token);
+  assert.equal((await admin(env, 'PUT', 'config', { maxQ: 2, per: 'day', perCall: 5 }, token)).status, 200);
+  const f = fakeGemini();
+  const base = { key, ApiPhone: '0501111111', ApiCallId: 'a' };
+  await call(env, { ...base, q1: 'שאלה' }, f);
+  const last = await call(env, { ...base, q1: 'שאלה', q2: 'עוד' }, f);
+  assert.match(last, /^id_list_message=t-תשובה 2.*t-זו הייתה השאלה האחרונה שלכם היום&$/);
+  assert.match(await call(env, { ...base, ApiCallId: 'b' }, f), /ניצלתם את מכסת השאלות היום/);
+
+  // a personal limit and a counter reset
+  await admin(env, 'PUT', 'phones/0501111111', { max_q: 5, instructions: 'ענה באנגלית', instr_mode: 'replace' }, token);
+  const sent = [];
+  assert.match(await call(env, { ...base, ApiCallId: 'c' }), /נותרו לכם 3 שאלות/);
+  await call(env, { ...base, ApiCallId: 'c', q1: 'hi' }, fakeGemini(sent));
+  const sys = sent[0].body.systemInstruction.parts[0].text;
+  assert.match(sys, /ענה באנגלית/);
+  assert.doesNotMatch(sys, /עוזר טלפוני/);
+  await admin(env, 'POST', 'phones/0501111111/reset', null, token);
+  assert.match(await call(env, { ...base, ApiCallId: 'd' }), /נותרו לכם 5 שאלות/);
+
+  // per call
+  await admin(env, 'PUT', 'config', { maxQ: 0, perCall: 1 }, token);
+  assert.match(await call(env, { key, ApiPhone: '0502222222', ApiCallId: 'e', q1: 'x' }, f), /t-הגעתם למספר השאלות המרבי לשיחה אחת/);
+
+  // blocked, and allow-list mode
+  await admin(env, 'PUT', 'phones/0503333333', { status: 'blocked' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0503333333', ApiCallId: 'g' }), /אין הרשאה/);
+  await admin(env, 'PUT', 'config', { access: 'list' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0504444444', ApiCallId: 'h' }), /אין הרשאה/);
+  await admin(env, 'PUT', 'phones/0504444444', { status: 'allowed' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0504444444', ApiCallId: 'h' }), /^read=/);
+  assert.match(await call(env, { key, ApiCallId: 'i' }), /לא זוהה מספר הטלפון/);
+
+  const phones = (await admin(env, 'GET', 'phones', null, token)).data;
+  assert.ok(phones.find((p) => p.phone === '0501111111' && p.total === 3));
+});
+
+test('a Gemini error is not counted and the caller may try again', async () => {
+  const { env, key } = await setup();
+  const bad = async () => new Response(JSON.stringify({ error: { message: 'quota' } }), { status: 429 });
+  const base = { key, ApiPhone: '0505555555', ApiCallId: 'z' };
+  assert.match(await call(env, { ...base, q1: 'שאלה' }, bad), /^read=t-אירעה תקלה בקבלת התשובה.*=q2,/);
+  assert.match(await call(env, { ...base, q1: 'שאלה', q2: 'שוב' }, bad), /^id_list_message=t-אירעה תקלה/);
+  const token = await loginToken(env);
+  const msgs = (await admin(env, 'GET', 'messages?status=error', null, token)).data;
+  assert.equal(msgs.total, 2);
+  assert.match(msgs.rows[0].error, /429/);
+});
+
+test('admin: wrong password, test endpoint, gemini key masking', async () => {
+  const { env } = await setup();
+  assert.equal((await admin(env, 'POST', 'login', { password: 'x' })).status, 401);
+  assert.equal((await admin(env, 'GET', 'summary')).status, 401);
+  const token = await loginToken(env);
+  const t = await admin(env, 'POST', 'test', { question: 'שלום' }, token);
+  assert.equal(t.status, 200);
+  assert.match(t.data.answer, /תשובה 1/);
+  assert.equal((await admin(env, 'GET', 'gemini', null, token)).data.masked, 'test…ghij');
+  assert.equal((await admin(env, 'GET', 'summary', null, token)).data.has_key, true);
+});

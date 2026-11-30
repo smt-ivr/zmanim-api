@@ -1,0 +1,152 @@
+// The phone line (Yemot HaMashiach type=api): the caller speaks a question, Yemot transcribes it
+// (read …,voice), the question goes to Gemini with the instructions of the admin page, and the answer
+// is read back by text-to-speech. Then the caller can ask again, within the limits.
+//
+// Stateless: Yemot sends back every value read in the call (q1, q2 …), so the step is known from the
+// highest name present. Answers are saved per (ApiCallId, name): a repeated request answers the same
+// way without asking Gemini again, and the earlier questions of the call are the AI's history.
+import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
+import { ask } from './gemini.js';
+
+// ------------------------------------------------------------------ Yemot text
+/** Characters Yemot treats as syntax, and markup the model may still write. */
+const clean = (s) => String(s).replace(/[-"'&|=׳״,*#_`~^<>[\]{}()\\/]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Text -> Yemot message parts, a part per sentence (Yemot pauses between parts). */
+export function tts(text) {
+  return String(text ?? '').replace(/(\d)\.(\d)/g, '$1 נקודה $2').replace(/%/g, ' אחוז').split(/[.!?:;\n]+/).map(clean).filter(Boolean).map((t) => `t-${t}`);
+}
+const msg = (lines) => lines.flatMap(tts).join('.');
+const end = (lines) => { const s = msg(lines); return s ? `id_list_message=${s}&` : '&'; };
+
+/** Speech read: name, re-enter, voice, language, allow keys (no), max digits, record engine, silence, max seconds. */
+function listen(cfg, lines, name) {
+  const s = msg(lines) || 't-שאלו';
+  return `read=${s}=${[name, 'no', 'voice', cfg.lang, 'no', '', 'record', cfg.silenceSec, cfg.maxRecordSec].join(',')}`;
+}
+
+const T = {
+  closed: 'השירות סגור כעת',
+  noPhone: 'לא זוהה מספר הטלפון. יש להתקשר ממספר מזוהה',
+  denied: 'אין הרשאה להשתמש בשירות זה ממספר טלפון זה',
+  blockedKey: 'הגישה לשלוחה זו חסומה',
+  notHeard: 'לא שמעתי את השאלה',
+  bye: 'לא נשמעה שאלה. להתראות',
+  error: 'אירעה תקלה בקבלת התשובה',
+  errorEnd: 'אירעה תקלה. נסו שוב מאוחר יותר',
+  callMax: 'הגעתם למספר השאלות המרבי לשיחה אחת. להתראות',
+};
+
+const limitLine = (per) => `ניצלתם את מכסת השאלות ${speakPer(per)}`.trim();
+const lastLine = (per) => `זו הייתה השאלה האחרונה שלכם ${speakPer(per)}`.trim();
+function remainingLine(n, per) {
+  const when = speakPer(per);
+  return n === 1 ? `נותרה לכם שאלה אחת ${when}` : `נותרו לכם ${n} שאלות ${when}`;
+}
+
+// ------------------------------------------------------------------ request
+export async function readParams(request) {
+  const url = new URL(request.url);
+  const merged = new URLSearchParams(url.search);
+  if (request.method === 'POST') {
+    const type = request.headers.get('Content-Type') || '';
+    const body = type.includes('json')
+      ? new URLSearchParams(Object.entries(await request.json().catch(() => ({}))))
+      : new URLSearchParams(await request.text());
+    for (const [k, v] of body) merged.append(k, v);
+  }
+  const out = {};
+  for (const [k, v] of merged) out[k] = v;
+  return out;
+}
+
+const reply = (body) => new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+
+/** The highest-numbered answer: q1, q2 … -> { n, value }. */
+function lastQuestion(p) {
+  let best = null;
+  for (const [k, val] of Object.entries(p)) {
+    const m = /^q(\d+)$/.exec(k);
+    if (m && (!best || +m[1] > best.n)) best = { n: +m[1], value: String(val ?? '').trim() };
+  }
+  return best;
+}
+const isEmpty = (v) => !v || v === 'None' || v === 'null' || /^Digits-/i.test(v);
+
+/** Always answers 200 with valid Yemot text (anything else plays "system error"). */
+export async function handleIvr(request, env, { fetchImpl = fetch, nowMs } = {}) {
+  try {
+    const p = await readParams(request);
+    if (p.hangup === 'yes') return reply('');
+    await init(env);
+    if (!p.key || p.key !== (await getKey(env))) return reply(end([T.blockedKey]));
+    const cfg = await getConfig(env);
+    if (!cfg.enabled) return reply(end([T.closed]));
+    const phone = normalizePhone(p.ApiPhone);
+    if (!phone) return reply(end([T.noPhone]));
+    const rules = rulesFor(cfg, await getPhone(env, phone));
+    if (!rules.allowed) return reply(end([T.denied]));
+    const c = { env, p, cfg, phone, rules, fetchImpl, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
+    const q = lastQuestion(p);
+    return reply(q ? await onQuestion(c, q) : await start(c));
+  } catch (err) {
+    console.error('[ivr-ai]', err?.stack || err);
+    return reply(end([T.errorEnd]));
+  }
+}
+
+async function start(c) {
+  const { cfg, rules } = c;
+  const lines = [cfg.greeting];
+  if (rules.maxQ > 0) {
+    const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
+    if (used >= rules.maxQ) return end([limitLine(rules.per)]);
+    if (cfg.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
+  }
+  return listen(cfg, lines, 'q1');
+}
+
+const callCount = async (env, callId) => (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'ok'`, callId)).n;
+
+async function onQuestion(c, { n, value }) {
+  const { env, cfg, rules, callId } = c;
+  const name = `q${n}`;
+  const saved = await first(env, `SELECT * FROM ai_messages WHERE call_id = ? AND q_name = ?`, callId, name);
+  if (saved) return after(c, n, saved); // Yemot repeated the request
+
+  if (isEmpty(value)) {
+    if (n > 1 && isEmpty(String(c.p[`q${n - 1}`] ?? '').trim())) return end([T.bye]);
+    return listen(cfg, [T.notHeard, n > 1 ? cfg.nextPrompt : cfg.greeting], `q${n + 1}`);
+  }
+  if ((await callCount(env, callId)) >= rules.perCall) return end([T.callMax]);
+  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([limitLine(rules.per)]);
+
+  const history = cfg.history
+    ? await all(env, `SELECT question, answer FROM ai_messages WHERE call_id = ? AND status = 'ok' ORDER BY id`, callId)
+    : [];
+  const t0 = Date.now();
+  let row;
+  try {
+    const { text, tokens } = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question: value, history, fetchImpl: c.fetchImpl });
+    row = { status: 'ok', answer: text, error: null, tokens };
+  } catch (e) {
+    console.error('[ivr-ai] gemini', e?.message || e);
+    row = { status: 'error', answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
+  }
+  await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT DO NOTHING`, callId, name, c.phone, value.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec());
+  return after(c, n, row);
+}
+
+/** What the caller hears after a question: the answer, then another question if the limits allow. */
+async function after(c, n, row) {
+  const { env, cfg, rules, callId } = c;
+  if (row.status !== 'ok') {
+    const errors = (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'error'`, callId)).n;
+    if (errors >= 2) return end([T.errorEnd]);
+    return listen(cfg, [T.error, cfg.nextPrompt], `q${n + 1}`);
+  }
+  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([row.answer, lastLine(rules.per)]);
+  if ((await callCount(env, callId)) >= rules.perCall) return end([row.answer, T.callMax]);
+  return listen(cfg, [row.answer, cfg.nextPrompt], `q${n + 1}`);
+}

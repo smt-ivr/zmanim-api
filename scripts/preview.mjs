@@ -11,6 +11,7 @@ import worker from '../api/src/index.js';
 import { D1Shim } from '../api/test/d1-shim.mjs';
 import { setPassword as setMinutesPassword } from '../ivr-minutes/src/auth.js';
 import { init as initMinutes } from '../ivr-minutes/src/data.js';
+import { init as initAi } from '../ivr-ai/src/data.js';
 
 const root = fileURLToPath(new URL('../web/', import.meta.url));
 const port = Number(process.argv[2] || 8787);
@@ -38,6 +39,7 @@ const FILES = {
 const env = { DB: new D1Shim(), ASSETS, FILES, BASE_PATH: '/zmanim' };
 // ivr-minutes admin page (/zmanim/ivr-minutes/), password: preview (manager: manager)
 await initMinutes(env);
+await initAi(env); // ivr-ai admin page (/zmanim/ivr-ai/), password: 1631
 await setMinutesPassword(env, 'preview');
 await setMinutesPassword(env, 'manager', 'manager'); // the line manager's view: password "manager" (or ?code=manager)
 await env.DB.prepare(`INSERT INTO users (name, email, phone, password_hash, role, is_super) VALUES ('מנהל הדגמה', 'admin@example.com', '0500000000', ?, 'admin', 1)`)

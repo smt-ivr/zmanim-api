@@ -1,0 +1,189 @@
+// JSON API for the admin page. One password (auth.js); every route but status and login needs the token.
+import { changePassword, checkToken, HttpError, login } from './auth.js';
+import {
+  all, cleanConfig, DEFAULTS, delSetting, first, geminiKey, getConfig, getKey, getPhone, getSetting, normalizePhone, nowSec,
+  perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
+} from './data.js';
+import { AiError, ask, systemText } from './gemini.js';
+
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+const body = (req) => req.json().catch(() => ({}));
+
+function phoneParam(raw) {
+  const p = normalizePhone(decodeURIComponent(raw));
+  if (!p) throw new HttpError(400, 'מספר טלפון לא תקין');
+  return p;
+}
+const optInt = (v, lo, hi, what) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < lo || n > hi) throw new HttpError(400, `${what} לא תקין`);
+  return n;
+};
+
+const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
+
+/** A phone with its effective rules and its use in the current window. */
+async function phoneView(env, cfg, phone, row, stats) {
+  const rules = rulesFor(cfg, row);
+  return {
+    phone,
+    name: row?.name || '',
+    status: row?.status || 'default',
+    max_q: row?.max_q ?? null,
+    per: row?.per ?? null,
+    per_call: row?.per_call ?? null,
+    instructions: row?.instructions || '',
+    instr_mode: row?.instr_mode || 'add',
+    has_rules: !!row,
+    allowed: rules.allowed,
+    limit: rules.maxQ,
+    eff_per: rules.per,
+    eff_per_call: rules.perCall,
+    used: await usedQuestions(env, phone, rules),
+    total: stats?.total || 0,
+    last_at: stats?.last_at || null,
+  };
+}
+
+const ROUTES = [
+  ['GET', /^status$/, async () => json({ ok: true }), { open: true }],
+  ['POST', /^login$/, async (env, req) => json(await login(env, req)), { open: true }],
+  ['POST', /^password$/, async (env, req) => json({ token: await changePassword(env, req) })],
+
+  ['GET', /^summary$/, async (env) => {
+    const cfg = await getConfig(env);
+    const today = todayStart(), week = windowStart('week');
+    const [t, w, all_, phones, errs, recent] = await Promise.all([
+      first(env, `SELECT COUNT(*) AS n, COALESCE(AVG(ms), 0) AS ms FROM ai_messages WHERE status = 'ok' AND at >= ?`, today),
+      first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE status = 'ok' AND at >= ?`, week),
+      first(env, `SELECT COUNT(*) AS n, COUNT(DISTINCT phone) AS phones, COUNT(DISTINCT call_id) AS calls FROM ai_messages WHERE status = 'ok'`),
+      first(env, `SELECT COUNT(DISTINCT phone) AS n FROM ai_messages WHERE at >= ?`, today),
+      first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE status = 'error' AND at >= ?`, today),
+      all(env, `SELECT m.*, p.name FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 8`),
+    ]);
+    return json({
+      today: t.n, avg_ms: Math.round(t.ms), week: w.n, total: all_.n, phones_total: all_.phones, calls: all_.calls, phones_today: phones.n, errors_today: errs.n,
+      enabled: cfg.enabled, access: cfg.access, has_key: !!(await geminiKey(env)), model: cfg.model, recent,
+    });
+  }],
+
+  ['GET', /^messages$/, async (env, req, url) => {
+    const phone = url.searchParams.get('phone') ? phoneParam(url.searchParams.get('phone')) : null;
+    const q = (url.searchParams.get('q') || '').trim();
+    const status = url.searchParams.get('status');
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const where = [], params = [];
+    if (phone) { where.push('m.phone = ?'); params.push(phone); }
+    if (q) { where.push('(m.question LIKE ? OR m.answer LIKE ? OR m.phone LIKE ? OR p.name LIKE ?)'); params.push(...Array(4).fill(`%${q}%`)); }
+    if (status === 'ok' || status === 'error') { where.push('m.status = ?'); params.push(status); }
+    const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (await first(env, `SELECT COUNT(*) AS n FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ${w}`, ...params)).n;
+    const rows = await all(env, `SELECT m.*, p.name FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ${w} ORDER BY m.id DESC LIMIT 50 OFFSET ?`, ...params, offset);
+    return json({ total, rows });
+  }],
+  ['DELETE', /^messages\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_messages WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  ['DELETE', /^messages$/, async (env, req, url) => {
+    const phone = url.searchParams.get('phone');
+    if (phone) await run(env, `DELETE FROM ai_messages WHERE phone = ?`, phoneParam(phone));
+    else if (url.searchParams.get('all') === '1') await run(env, `DELETE FROM ai_messages`);
+    else throw new HttpError(400, 'לא נבחר מה למחוק');
+    return json({ ok: true });
+  }],
+
+  ['GET', /^phones$/, async (env) => {
+    const cfg = await getConfig(env);
+    const [rows, stats] = await Promise.all([
+      all(env, `SELECT * FROM ai_phones`),
+      all(env, `SELECT phone, COUNT(*) AS total, MAX(at) AS last_at FROM ai_messages WHERE status = 'ok' GROUP BY phone`),
+    ]);
+    const byPhone = new Map(rows.map((r) => [r.phone, r]));
+    const st = new Map(stats.map((s) => [s.phone, s]));
+    const phones = [...new Set([...byPhone.keys(), ...st.keys()])];
+    const out = await Promise.all(phones.map((p) => phoneView(env, cfg, p, byPhone.get(p), st.get(p))));
+    out.sort((a, b) => (b.last_at || 0) - (a.last_at || 0) || a.phone.localeCompare(b.phone));
+    return json(out);
+  }],
+  ['GET', /^phones\/([^/]+)$/, async (env, req, url, m) => {
+    const phone = phoneParam(m[1]);
+    const cfg = await getConfig(env);
+    const stats = await first(env, `SELECT COUNT(*) AS total, MAX(at) AS last_at FROM ai_messages WHERE phone = ? AND status = 'ok'`, phone);
+    return json(await phoneView(env, cfg, phone, await getPhone(env, phone), stats));
+  }],
+  ['PUT', /^phones\/([^/]+)$/, async (env, req, url, m) => {
+    const phone = phoneParam(m[1]);
+    const b = await body(req);
+    const status = ['default', 'allowed', 'blocked'].includes(b.status) ? b.status : 'default';
+    const per = b.per ? String(b.per) : null;
+    if (per && !perOk(per)) throw new HttpError(400, 'תקופה לא תקינה');
+    const t = nowSec();
+    await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(phone) DO UPDATE SET name = excluded.name, status = excluded.status, max_q = excluded.max_q, per = excluded.per,
+        per_call = excluded.per_call, instructions = excluded.instructions, instr_mode = excluded.instr_mode, updated_at = excluded.updated_at`,
+    phone, String(b.name ?? '').trim().slice(0, 80), status, optInt(b.max_q, 0, 99999, 'מספר השאלות'), per,
+    optInt(b.per_call, 1, 100, 'מספר השאלות לשיחה'), String(b.instructions ?? '').trim().slice(0, 8000), b.instr_mode === 'replace' ? 'replace' : 'add', t, t);
+    return json({ ok: true });
+  }],
+  ['DELETE', /^phones\/([^/]+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_phones WHERE phone = ?`, phoneParam(m[1])); return json({ ok: true }); }],
+  ['POST', /^phones\/([^/]+)\/reset$/, async (env, req, url, m) => {
+    const phone = phoneParam(m[1]);
+    const t = nowSec();
+    await run(env, `INSERT INTO ai_phones (phone, reset_at, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET reset_at = excluded.reset_at, updated_at = excluded.updated_at`, phone, t, t, t);
+    return json({ ok: true });
+  }],
+
+  ['GET', /^config$/, async (env) => json({ config: await getConfig(env), defaults: DEFAULTS })],
+  ['PUT', /^config$/, async (env, req) => json({ config: await saveConfig(env, await body(req)) })],
+
+  ['GET', /^gemini$/, async (env) => {
+    const db = await getSetting(env, 'gemini_key');
+    return json({ has_key: !!(db || env.GEMINI_API_KEY), source: db ? 'db' : env.GEMINI_API_KEY ? 'env' : null, masked: mask(db || env.GEMINI_API_KEY || '') });
+  }],
+  ['PUT', /^gemini$/, async (env, req) => {
+    const key = String((await body(req)).key ?? '').trim();
+    if (!/^[\w-]{20,200}$/.test(key)) throw new HttpError(400, 'המפתח לא תקין');
+    await putSetting(env, 'gemini_key', key);
+    return json({ ok: true, masked: mask(key) });
+  }],
+  ['DELETE', /^gemini$/, async (env) => { await delSetting(env, 'gemini_key'); return json({ ok: true }); }],
+
+  // Try a question from the page, with the instructions of a phone (or the general ones).
+  ['POST', /^test$/, async (env, req, url, m, ctx) => {
+    const b = await body(req);
+    const question = String(b.question ?? '').trim().slice(0, 4000);
+    if (!question) throw new HttpError(400, 'כתבו שאלה');
+    const cfg = b.config ? cleanConfig(b.config, await getConfig(env)) : await getConfig(env);
+    const phone = b.phone ? phoneParam(String(b.phone)) : null;
+    const rules = rulesFor(cfg, phone ? await getPhone(env, phone) : null);
+    const history = (Array.isArray(b.history) ? b.history : []).slice(-10).map((h) => ({ question: String(h.question ?? ''), answer: String(h.answer ?? '') }));
+    const t0 = Date.now();
+    try {
+      const r = await ask({ key: await geminiKey(env), cfg, instructions: rules.instructions, question, history, fetchImpl: ctx.fetchImpl });
+      return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(rules.instructions, cfg), allowed: rules.allowed });
+    } catch (e) {
+      if (e instanceof AiError) throw new HttpError(502, e.message);
+      throw e;
+    }
+  }],
+
+  ['GET', /^setup$/, async (env) => json({ key: await getKey(env) })],
+  ['POST', /^setup\/rotate$/, async (env) => json({ key: await rotateKey(env) })],
+];
+
+export async function handleAdmin(request, env, sub, ctx = {}) {
+  const url = new URL(request.url);
+  try {
+    for (const [method, re, fn, opts = {}] of ROUTES) {
+      const m = re.exec(sub);
+      if (!m || method !== request.method) continue;
+      if (!opts.open) await checkToken(env, request);
+      return await fn(env, request, url, m, { fetchImpl: ctx.fetchImpl || fetch });
+    }
+    return json({ error: 'לא נמצא' }, 404);
+  } catch (err) {
+    if (err instanceof HttpError) return json({ error: err.message }, err.status);
+    console.error('[ivr-ai] admin', err?.stack || err);
+    return json({ error: 'שגיאת שרת' }, 500);
+  }
+}

@@ -1,0 +1,13 @@
+# Only for running this folder as its own Worker later (today it is served by the zmanim Worker
+# at smti.uk/zmanim/ivr-ai and keeps its ai_* tables in the zmanim database).
+# To split: create a D1 database, put its id below, `npx wrangler deploy` from this folder, add a route,
+# and copy the ai_* tables (the password and the Gemini key live in ai_settings).
+name = "ivr-ai"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "AI_DB"
+database_name = "ivr-ai"
+database_id = "REPLACE_WITH_DATABASE_ID"

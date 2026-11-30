@@ -1,0 +1,670 @@
+// The admin page: one self-contained HTML document (no build, no external files).
+// It talks to ./api/ relative to its own address, so it works under any prefix.
+// Login by link: <page>?code=<password> logs in and removes the code from the address bar.
+// String.raw: backslashes in the page's script stay as written. The page must not contain backticks or "${".
+export const PAGE = String.raw`<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>שיחה עם AI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f7a8a'/%3E%3Cpath d='M16 6l2.4 7 7 2.4-7 2.4L16 25l-2.4-7.2-7-2.4 7-2.4z' fill='%23ffd166'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f3f4f8;--panel:#fff;--panel-2:#f8f9fc;--ink:#171b2c;--ink-2:#3b4258;--muted:#6b7389;--line:#e4e7ef;--line-2:#eef0f5;
+  --accent:#0f7a8a;--accent-2:#1795a8;--accent-ink:#fff;--accent-soft:#e2f4f6;--gold:#c98a0c;--gold-soft:#fff5dc;
+  --ok:#14825a;--ok-soft:#e3f6ee;--danger:#c4343d;--danger-soft:#fdecee;--warn:#a96500;--warn-soft:#fff3e0;
+  --shadow:0 1px 2px rgba(23,27,44,.05),0 4px 16px rgba(23,27,44,.05);--shadow-lg:0 12px 40px rgba(23,27,44,.18);
+  --radius:14px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  --bg:#0f1220;--panel:#171b2e;--panel-2:#1c2136;--ink:#e8eaf3;--ink-2:#c3c8da;--muted:#8f97b0;--line:#2a3048;--line-2:#222840;
+  --accent:#4fd1e0;--accent-2:#7fe0eb;--accent-ink:#0d1020;--accent-soft:#153238;--gold:#ffc94d;--gold-soft:#3a3018;
+  --ok:#4fd6a0;--ok-soft:#173a2f;--danger:#ff7c84;--danger-soft:#3d1d24;--warn:#ffb649;--warn-soft:#3b2c14;
+  --shadow:none;--shadow-lg:0 12px 40px rgba(0,0,0,.5);
+}}
+:root[data-theme=dark]{
+  --bg:#0f1220;--panel:#171b2e;--panel-2:#1c2136;--ink:#e8eaf3;--ink-2:#c3c8da;--muted:#8f97b0;--line:#2a3048;--line-2:#222840;
+  --accent:#4fd1e0;--accent-2:#7fe0eb;--accent-ink:#0d1020;--accent-soft:#153238;--gold:#ffc94d;--gold-soft:#3a3018;
+  --ok:#4fd6a0;--ok-soft:#173a2f;--danger:#ff7c84;--danger-soft:#3d1d24;--warn:#ffb649;--warn-soft:#3b2c14;
+  --shadow:none;--shadow-lg:0 12px 40px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI","Noto Sans Hebrew",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+button{font:inherit;color:inherit}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-width:0;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);padding:0}
+a{color:var(--accent)}
+
+/* layout */
+.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--panel) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.top-in{max-width:1180px;margin:0 auto;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;margin-inline-end:auto;font-weight:700;font-size:18px}
+.brand-mark{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--accent),var(--accent-2));display:grid;place-items:center;color:#ffd166;box-shadow:0 4px 12px color-mix(in srgb,var(--accent) 35%,transparent)}
+.brand small{display:block;font-weight:500;font-size:12px;color:var(--muted);margin-top:-2px}
+.role{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-weight:600}
+.role.manager{background:var(--gold-soft);color:var(--gold)}
+.listpick{display:flex;align-items:center;gap:6px}
+.listpick select{padding:6px 10px;border-radius:999px;font-size:14px}
+.nav{max-width:1180px;margin:0 auto;padding:0 12px;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.nav::-webkit-scrollbar{display:none}
+.nav button{display:flex;align-items:center;gap:7px;background:none;border:0;padding:10px 14px;border-radius:10px 10px 0 0;color:var(--muted);cursor:pointer;white-space:nowrap;border-bottom:2.5px solid transparent;font-weight:500}
+.nav button:hover{color:var(--ink)}
+.nav button.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:650}
+.nav .count{font-size:11.5px;background:var(--line-2);color:var(--muted);border-radius:999px;padding:0 7px;line-height:18px}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+
+/* cards & stats */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:16px}
+.card-h{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line-2);flex-wrap:wrap}
+.card-h h3{margin:0;font-size:16px;margin-inline-end:auto;display:flex;align-items:center;gap:8px}
+.card-b{padding:16px 18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:18px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;display:flex;gap:12px;align-items:center;box-shadow:var(--shadow)}
+.stat .ico{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex:none}
+.stat .ico svg{width:21px;height:21px}
+.stat b{display:block;font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.stat span{color:var(--muted);font-size:13px}
+.t-accent{background:var(--accent-soft);color:var(--accent)}.t-gold{background:var(--gold-soft);color:var(--gold)}.t-ok{background:var(--ok-soft);color:var(--ok)}.t-danger{background:var(--danger-soft);color:var(--danger)}
+.stat.hero{background:linear-gradient(135deg,var(--accent),var(--accent-2));border-color:transparent;color:#fff}
+.stat.hero span{color:rgba(255,255,255,.82)}
+.stat.hero .ico{background:rgba(255,255,255,.16);color:#ffd166}
+
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:10px;padding:8px 13px;cursor:pointer;font-weight:550;white-space:nowrap;transition:background .15s,border-color .15s,transform .05s;text-decoration:none;font-size:14.5px}
+.btn:hover{background:var(--panel-2);border-color:color-mix(in srgb,var(--line) 60%,var(--muted))}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{background:var(--accent-2);border-color:var(--accent-2)}
+.btn.danger{color:var(--danger)}
+.btn.danger.solid{background:var(--danger);border-color:var(--danger);color:#fff}
+.btn.ghost{background:transparent;border-color:transparent}
+.btn.ghost:hover{background:var(--line-2)}
+.btn.sm{padding:5px 9px;font-size:13.5px;border-radius:8px}
+.btn.icon{padding:7px}
+.btn:disabled{opacity:.5;cursor:default}
+.link{background:none;border:0;color:var(--accent);cursor:pointer;padding:0;font-weight:550}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.muted{color:var(--muted)}.small{font-size:13px}
+.pos{color:var(--ok)}.neg{color:var(--danger)}
+.err{color:var(--danger);min-height:1.4em;font-size:14px}
+.hint{font-size:13px;color:var(--muted);margin:6px 0 0}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;border-radius:999px;padding:1px 9px;background:var(--line-2);color:var(--ink-2);font-weight:550;white-space:nowrap}
+.chip.danger{background:var(--danger-soft);color:var(--danger)}.chip.ok{background:var(--ok-soft);color:var(--ok)}.chip.gold{background:var(--gold-soft);color:var(--gold)}.chip.accent{background:var(--accent-soft);color:var(--accent)}.chip.warn{background:var(--warn-soft);color:var(--warn)}
+.seg{display:inline-flex;background:var(--line-2);border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:none;padding:5px 11px;border-radius:8px;cursor:pointer;color:var(--muted);font-weight:550;font-size:13.5px}
+.seg button.on{background:var(--panel);color:var(--ink);box-shadow:var(--shadow)}
+.search{position:relative;flex:1;min-width:200px}
+.search svg{position:absolute;inset-inline-start:11px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.search input{width:100%;padding-inline-start:36px}
+
+/* tables */
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:start;padding:10px 14px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+th{color:var(--muted);font-weight:600;font-size:12.5px;background:var(--panel-2);position:sticky;top:0}
+tbody tr:last-child td{border-bottom:0}
+td.num{font-variant-numeric:tabular-nums}
+tr.click{cursor:pointer}
+tr.click:hover td{background:var(--panel-2)}
+.phone{direction:ltr;text-align:right;font-variant-numeric:tabular-nums;font-weight:550}
+.empty{color:var(--muted);text-align:center;padding:38px 16px}
+.empty svg{width:34px;height:34px;opacity:.5;display:block;margin:0 auto 8px}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-top:1px solid var(--line-2);font-size:13.5px;color:var(--muted)}
+
+/* forms */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+label.f{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted);font-weight:550}
+label.f input,label.f select,label.f textarea{color:var(--ink);font-size:15px;font-weight:400}
+label.chk{display:flex;gap:9px;align-items:center;cursor:pointer}
+pre{background:var(--panel-2);border:1px solid var(--line-2);border-radius:10px;padding:12px 14px;direction:ltr;text-align:left;overflow-x:auto;margin:8px 0;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--line-2);padding:2px 7px;border-radius:6px;font-size:13.5px}
+
+/* dialogs */
+dialog{border:0;border-radius:18px;background:var(--panel);color:var(--ink);padding:0;width:min(720px,calc(100vw - 24px));max-height:88vh;box-shadow:var(--shadow-lg)}
+dialog.narrow{width:min(440px,calc(100vw - 24px))}
+dialog::backdrop{background:rgba(12,15,30,.45);backdrop-filter:blur(2px)}
+dialog[open]{animation:pop .16s ease-out}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.dlg-head{display:flex;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid var(--line-2)}
+.dlg-head h2{margin:0;font-size:17px;margin-inline-end:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dlg-body{padding:18px 20px;overflow:auto;max-height:calc(88vh - 64px)}
+.dlg-foot{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-start;padding:14px 20px;border-top:1px solid var(--line-2);background:var(--panel-2)}
+.note-box{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-radius:12px;font-size:14px;margin-bottom:14px}
+.note-box.danger{background:var(--danger-soft);color:var(--danger)}
+.note-box.info{background:var(--accent-soft);color:var(--ink-2)}
+.note-box.gold{background:var(--gold-soft);color:var(--ink-2)}
+
+
+/* login */
+.login{min-height:100vh;display:grid;place-items:center;padding:16px;background:radial-gradient(1200px 500px at 50% -10%,var(--accent-soft),transparent)}
+.login-card{width:min(400px,100%);background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow-lg);padding:28px}
+.login-card .brand-mark{width:52px;height:52px;border-radius:15px;margin-bottom:14px}
+.login-card .brand-mark svg{width:26px;height:26px}
+.login-card h1{margin:0 0 4px;font-size:22px}
+.login-card input{width:100%;font-size:16px;padding:12px 14px;margin:18px 0 10px;text-align:center;letter-spacing:3px}
+.login-card .btn{width:100%;padding:12px}
+
+/* toast */
+#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,12px);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;z-index:50;display:flex;gap:8px;align-items:center;box-shadow:var(--shadow-lg);font-weight:550}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+#toast.bad{background:var(--danger);color:#fff}
+.skel{height:14px;border-radius:7px;background:linear-gradient(90deg,var(--line-2),var(--line),var(--line-2));background-size:200% 100%;animation:sk 1.2s infinite linear;margin:12px 0}
+@keyframes sk{to{background-position:-200% 0}}
+@media (max-width:700px){
+  main{padding:12px 10px 50px}.top-in{padding:8px 12px}
+  th,td{padding:9px 10px}.hide-sm{display:none}
+  .brand small{display:none}
+  .stats{grid-template-columns:1fr 1fr;gap:8px}.stats .hero,.stats .stat:last-child{grid-column:1/-1}
+  .stat{padding:11px 12px;gap:10px}.stat .ico{width:34px;height:34px;border-radius:10px}.stat .ico svg{width:18px;height:18px}.stat span{font-size:12px}
+  .card-h .btn{flex:1}
+}
+/* this page */
+[hidden]{display:none!important}
+.chat{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.bubble{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word;line-height:1.6}
+.bubble.q{align-self:flex-start;background:var(--accent);color:var(--accent-ink);border-end-start-radius:4px}
+.bubble.a{align-self:flex-end;background:var(--panel-2);border:1px solid var(--line);border-end-end-radius:4px}
+.bubble.e{align-self:flex-end;background:var(--danger-soft);color:var(--danger)}
+.bubble .meta{display:block;font-size:11.5px;opacity:.7;margin-top:4px}
+.msg{padding:12px 18px;border-bottom:1px solid var(--line-2)}
+.msg:last-child{border-bottom:0}
+.msg-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-bottom:6px}
+.msg-q{font-weight:600;white-space:pre-wrap}
+.msg-a{color:var(--ink-2);white-space:pre-wrap;margin-top:4px}
+.msg-a.err{color:var(--danger)}
+textarea{width:100%;resize:vertical;line-height:1.6}
+.section-t{font-weight:700;font-size:14px;margin:18px 0 10px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
+.section-t:first-child{margin-top:0}
+.switch{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.switch input{margin-top:3px}
+.switch b{display:block;font-size:14.5px}
+.switch span{font-size:13px;color:var(--muted)}
+.save-bar{position:sticky;bottom:0;background:color-mix(in srgb,var(--panel) 92%,transparent);backdrop-filter:blur(8px);border-top:1px solid var(--line);padding:12px 18px;display:flex;gap:10px;align-items:center;border-radius:0 0 var(--radius) var(--radius)}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--muted)}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--danger)}
+@media (max-width:700px){.msg{padding-inline:14px}.bubble{max-width:95%}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="dlg"></dialog>
+<dialog id="ask" class="narrow"></dialog>
+<div id="toast"></div>
+<script>
+'use strict';
+const BASE = location.pathname.replace(/[^/]*$/, '');
+const API = BASE + 'api/';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
+const num = (n) => Number(n || 0).toLocaleString('he-IL');
+const fmtDate = (s) => s ? new Date(s * 1000).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+function ago(s) {
+  if (!s) return '';
+  const d = Math.floor(Date.now() / 1000) - s;
+  if (d < 60) return 'עכשיו';
+  if (d < 3600) return 'לפני ' + Math.floor(d / 60) + ' דק׳';
+  if (d < 86400) return 'לפני ' + Math.floor(d / 3600) + ' שע׳';
+  if (d < 86400 * 7) { const n = Math.floor(d / 86400); return n === 1 ? 'אתמול' : 'לפני ' + n + ' ימים'; }
+  return fmtDate(s).split(',')[0];
+}
+
+const PATHS = {
+  users: 'M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM21 19v-1a4 4 0 0 0-3-3.9M16 3.1a3.5 3.5 0 0 1 0 6.8',
+  chat: 'M4 5h16v11H9l-5 4zM8 9h8M8 12h5',
+  home: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6',
+  ban: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM5.7 5.7l12.6 12.6',
+  sliders: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  plus: 'M12 5v14M5 12h14',
+  search: 'M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zM20 20l-4-4',
+  logout: 'M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10',
+  trash: 'M4 7h16M10 11v6M14 11v6M9 7V4h6v3M6 7l1 13h10l1-13',
+  edit: 'M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z',
+  spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',
+  week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 14h2M14 14h2',
+  today: 'M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  check: 'M5 12l5 5 9-10', x: 'M6 6l12 12M18 6L6 18', send: 'M4 12l16-8-6 16-2-7z',
+  key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3 3.2M13.2 12.7L4 22M7 19l2 2M9 17l2 2',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
+  lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4', info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
+  reset: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5', alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
+};
+const ic = (n, extra = '') => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"' + extra + '><path d="' + PATHS[n] + '"/></svg>';
+
+let token = store.get('ai_token');
+const state = { tab: store.get('ai_tab') || 'home', q: '', status: 'all', phone: '', offset: 0, pq: '', pfilter: 'all' };
+const PER_OPTS = [['day', 'ביום'], ['week', 'בשבוע (מיום ראשון)'], ['month', 'בחודש'], ['ever', 'בכל הזמן'], ['rolling', 'בפרק זמן מתגלגל']];
+const STATUS = { default: ['רגיל', ''], allowed: ['מורשה', 'ok'], blocked: ['חסום', 'danger'] };
+
+function perText(per) {
+  if (!per) return '';
+  const m = /^(\d+)([mhd])$/.exec(per);
+  if (m) return 'ב-' + m[1] + ' ' + ({ m: 'דקות', h: 'שעות', d: 'ימים' })[m[2]] + ' אחרונים';
+  return ({ day: 'ליום', week: 'לשבוע', month: 'לחודש', ever: 'בסך הכל' })[per] || per;
+}
+function perPicker(id, value, allowEmpty) {
+  const m = /^(\d+)([mhd])$/.exec(value || '');
+  const kind = !value ? '' : m ? 'rolling' : value;
+  return '<div class="row" data-per="' + id + '"><select data-k>' + (allowEmpty ? '<option value=""' + (kind === '' ? ' selected' : '') + '>כמו בהגדרה הכללית</option>' : '') +
+    PER_OPTS.map(([v, t]) => '<option value="' + v + '"' + (v === kind ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' +
+    '<span data-roll class="row"' + (kind === 'rolling' ? '' : ' hidden') + '><input data-n type="number" min="1" max="9999" style="width:90px" value="' + (m ? m[1] : 24) + '">' +
+    '<select data-u>' + [['m', 'דקות'], ['h', 'שעות'], ['d', 'ימים']].map(([v, t]) => '<option value="' + v + '"' + ((m ? m[2] : 'h') === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></span></div>';
+}
+function wirePer(root) {
+  $$('[data-per]', root).forEach((el) => { const k = $('[data-k]', el); k.onchange = () => { $('[data-roll]', el).hidden = k.value !== 'rolling'; }; });
+}
+function readPer(root, id) {
+  const el = $('[data-per="' + id + '"]', root);
+  const k = $('[data-k]', el).value;
+  return k === 'rolling' ? Math.max(1, Math.min(9999, parseInt($('[data-n]', el).value, 10) || 1)) + $('[data-u]', el).value : k;
+}
+
+function toast(msg, bad) {
+  const t = $('#toast');
+  t.className = bad ? 'bad' : '';
+  t.innerHTML = ic(bad ? 'x' : 'check') + '<span>' + esc(msg) + '</span>';
+  requestAnimationFrame(() => t.classList.add('on'));
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2800);
+}
+const fail = (err) => toast(err.message || String(err), true);
+
+async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(API + path, { method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const data = (res.headers.get('Content-Type') || '').includes('json') ? await res.json() : await res.text();
+  if (res.status === 401 && path !== 'login' && path !== 'password') { logout(); throw new Error(data.error || 'יש להתחבר מחדש'); }
+  if (!res.ok) throw new Error(data.error || 'שגיאה');
+  return data;
+}
+
+function ask({ title, text = '', ok = 'אישור', danger = false }) {
+  return new Promise((resolve) => {
+    const d = $('#ask');
+    d.innerHTML = '<form method="dialog"><div class="dlg-head"><h2>' + esc(title) + '</h2></div><div class="dlg-body">' + (text ? '<p style="margin-top:0">' + text + '</p>' : '') + '</div>' +
+      '<div class="dlg-foot"><button class="btn ' + (danger ? 'danger solid' : 'primary') + '" value="ok">' + esc(ok) + '</button><button class="btn" value="cancel">ביטול</button></div></form>';
+    d.onclose = () => resolve(d.returnValue === 'ok');
+    d.returnValue = '';
+    d.showModal();
+  });
+}
+
+function dialog(title, body, foot = '') {
+  const d = $('#dlg');
+  d.innerHTML = '<div class="dlg-head"><h2>' + title + '</h2><button class="btn ghost icon" data-close title="סגירה">' + ic('x') + '</button></div><div class="dlg-body">' + body + '</div>' + (foot ? '<div class="dlg-foot">' + foot + '</div>' : '');
+  d.querySelector('[data-close]').onclick = () => d.close();
+  if (!d.open) d.showModal();
+  return d;
+}
+
+function logout() { token = null; store.set('ai_token', null); render(); }
+
+// ------------------------------------------------------------------ login
+function renderLogin(msg = '') {
+  $('#app').innerHTML = '<div class="login"><div class="login-card"><div class="brand-mark">' + ic('spark') + '</div>' +
+    '<h1>שיחה עם AI</h1><div class="muted">ממשק הניהול של השלוחה</div>' +
+    '<form id="lf"><input id="pw" type="password" placeholder="סיסמה" autocomplete="current-password" required autofocus inputmode="numeric">' +
+    '<button class="btn primary">' + ic('lock') + ' כניסה</button><p class="err" id="le">' + esc(msg) + '</p></form></div></div>';
+  const f = $('#lf');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button'); btn.disabled = true;
+    try { token = (await api('login', { method: 'POST', body: { password: $('#pw').value } })).token; store.set('ai_token', token); render(); }
+    catch (err) { $('#le').textContent = err.message; btn.disabled = false; }
+  };
+}
+
+// ------------------------------------------------------------------ shell
+const TABS = [
+  ['home', 'סקירה', 'home'],
+  ['messages', 'שיחות', 'chat'],
+  ['phones', 'טלפונים והרשאות', 'users'],
+  ['rules', 'הגבלות והנחיות', 'shield'],
+  ['test', 'בדיקה', 'spark'],
+  ['setup', 'חיבור והגדרות', 'sliders'],
+];
+
+function render() {
+  const code = new URLSearchParams(location.search).get('code');
+  if (code) {
+    history.replaceState(null, '', location.pathname);
+    api('login', { method: 'POST', body: { password: code } }).then((r) => { token = r.token; store.set('ai_token', token); render(); }).catch((e) => renderLogin(e.message));
+    return;
+  }
+  if (!token) return renderLogin();
+  $('#app').innerHTML = '<header class="top"><div class="top-in"><div class="brand"><div class="brand-mark">' + ic('spark') + '</div><div>שיחה עם AI<small>שלוחת Gemini בטלפון</small></div></div>' +
+    '<button class="btn ghost sm" id="out">' + ic('logout') + ' יציאה</button></div>' +
+    '<nav class="nav">' + TABS.map(([k, t, i]) => '<button data-tab="' + k + '">' + ic(i) + t + '</button>').join('') + '</nav></header><main id="main"></main>';
+  $('#out').onclick = logout;
+  $$('[data-tab]').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
+  showTab(state.tab);
+}
+
+function showTab(tab) {
+  if (!TABS.some((t) => t[0] === tab)) tab = 'home';
+  state.tab = tab; store.set('ai_tab', tab);
+  $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
+  ({ home: viewHome, messages: viewMessages, phones: viewPhones, rules: viewRules, test: viewTest, setup: viewSetup })[tab]().catch(fail);
+}
+
+const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</span>' + (name ? ' <span class="muted small">' + esc(name) + '</span>' : '');
+function msgItem(m, { del = false } = {}) {
+  return '<div class="msg"><div class="msg-h">' + ic('phone', ' style="width:14px;height:14px"') + '<button class="link" data-phone="' + esc(m.phone) + '">' + phoneLabel(m.phone, m.name) + '</button>' +
+    '<span>' + fmtDate(m.at) + '</span>' + (m.ms ? '<span class="chip">' + (m.ms / 1000).toFixed(1) + ' שנ׳</span>' : '') +
+    (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + '<span class="grow"></span>' +
+    (del ? '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button>' : '') + '</div>' +
+    '<div class="msg-q">' + esc(m.question) + '</div>' +
+    (m.status === 'error' ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '<div class="msg-a">' + esc(m.answer) + '</div>') + '</div>';
+}
+function wireMsgs(root, reload) {
+  $$('[data-phone]', root).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
+  $$('[data-del]', root).forEach((b) => {
+    b.onclick = async () => {
+      if (!(await ask({ title: 'מחיקת שאלה', text: 'למחוק את השאלה והתשובה? שאלה שנמחקה לא נספרת יותר במכסה.', ok: 'מחיקה', danger: true }))) return;
+      try { await api('messages/' + b.dataset.del, { method: 'DELETE' }); toast('נמחק'); reload(); } catch (e) { fail(e); }
+    };
+  });
+}
+
+// ------------------------------------------------------------------ home
+async function viewHome() {
+  const s = await api('summary');
+  const warn = [];
+  if (!s.has_key) warn.push('<div class="note-box danger">' + ic('alert') + '<div>עדיין לא הוגדר מפתח Gemini, ולכן השלוחה לא יכולה לענות. מגדירים אותו בלשונית <button class="link" data-go="setup">חיבור והגדרות</button>.</div></div>');
+  if (!s.enabled) warn.push('<div class="note-box gold">' + ic('info') + '<div>השלוחה סגורה כעת. מתקשרים שומעים "השירות סגור כעת". פותחים אותה בלשונית <button class="link" data-go="rules">הגבלות והנחיות</button>.</div></div>');
+  $('#main').innerHTML = warn.join('') +
+    '<div class="stats">' +
+    '<div class="stat hero"><div class="ico">' + ic('chat') + '</div><div><b>' + num(s.today) + '</b><span>שאלות היום</span></div></div>' +
+    '<div class="stat"><div class="ico t-accent">' + ic('week') + '</div><div><b>' + num(s.week) + '</b><span>שאלות השבוע</span></div></div>' +
+    '<div class="stat"><div class="ico t-ok">' + ic('users') + '</div><div><b>' + num(s.phones_today) + '</b><span>טלפונים היום (' + num(s.phones_total) + ' בסך הכל)</span></div></div>' +
+    '<div class="stat"><div class="ico t-gold">' + ic('today') + '</div><div><b>' + (s.avg_ms ? (s.avg_ms / 1000).toFixed(1) + ' שנ׳' : '–') + '</b><span>זמן תשובה ממוצע היום</span></div></div>' +
+    '<div class="stat"><div class="ico t-danger">' + ic('alert') + '</div><div><b>' + num(s.errors_today) + '</b><span>תקלות היום</span></div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('info') + ' מצב השלוחה</h3></div><div class="card-b row" style="gap:18px">' +
+    '<span><span class="dot ' + (s.enabled ? 'ok' : 'bad') + '"></span> ' + (s.enabled ? 'פתוחה' : 'סגורה') + '</span>' +
+    '<span><span class="dot ' + (s.has_key ? 'ok' : 'bad') + '"></span> ' + (s.has_key ? 'מחובר ל-Gemini' : 'אין מפתח Gemini') + '</span>' +
+    '<span>מודל: <code>' + esc(s.model) + '</code></span>' +
+    '<span>הרשאה: ' + (s.access === 'all' ? 'כל מספר מזוהה (חוץ מחסומים)' : 'רק מספרים מורשים') + '</span>' +
+    '<span>' + num(s.total) + ' שאלות ב-' + num(s.calls) + ' שיחות מאז ההתחלה</span></div></div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('chat') + ' שאלות אחרונות</h3><button class="btn sm" data-go="messages">לכל השיחות</button></div>' +
+    (s.recent.length ? s.recent.map((m) => msgItem(m)).join('') : '<div class="empty">' + ic('chat') + 'עדיין לא נשאלו שאלות</div>') + '</div>';
+  $$('[data-go]').forEach((b) => { b.onclick = () => showTab(b.dataset.go); });
+  wireMsgs($('#main'), viewHome);
+}
+
+// ------------------------------------------------------------------ messages
+async function viewMessages() {
+  const qs = new URLSearchParams({ offset: state.offset });
+  if (state.q) qs.set('q', state.q);
+  if (state.phone) qs.set('phone', state.phone);
+  if (state.status !== 'all') qs.set('status', state.status);
+  const r = await api('messages?' + qs);
+  const main = $('#main');
+  main.innerHTML = '<div class="card"><div class="card-h"><div class="search">' + ic('search') + '<input id="mq" placeholder="חיפוש בשאלות, בתשובות או לפי מספר" value="' + esc(state.q) + '"></div>' +
+    '<div class="seg">' + [['all', 'הכל'], ['ok', 'נענו'], ['error', 'תקלות']].map(([k, t]) => '<button data-st="' + k + '"' + (state.status === k ? ' class="on"' : '') + '>' + t + '</button>').join('') + '</div>' +
+    (state.phone ? '<span class="chip accent">' + esc(state.phone) + ' <button class="link" id="unph">' + ic('x', ' style="width:12px;height:12px"') + '</button></span>' : '') +
+    '</div>' + (r.rows.length ? r.rows.map((m) => msgItem(m, { del: true })).join('') : '<div class="empty">' + ic('chat') + 'לא נמצאו שאלות</div>') +
+    (r.total > 50 ? '<div class="pager"><span>' + num(state.offset + 1) + '–' + num(Math.min(state.offset + 50, r.total)) + ' מתוך ' + num(r.total) + '</span><span class="row">' +
+      '<button class="btn sm" id="prev"' + (state.offset ? '' : ' disabled') + '>הקודם</button><button class="btn sm" id="next"' + (state.offset + 50 < r.total ? '' : ' disabled') + '>הבא</button></span></div>' : '') + '</div>';
+  let t;
+  $('#mq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; viewMessages().then(() => { const i = $('#mq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fail); }, 350); };
+  $$('[data-st]').forEach((b) => { b.onclick = () => { state.status = b.dataset.st; state.offset = 0; viewMessages().catch(fail); }; });
+  if ($('#unph')) $('#unph').onclick = () => { state.phone = ''; state.offset = 0; viewMessages().catch(fail); };
+  if ($('#prev')) { $('#prev').onclick = () => { state.offset = Math.max(0, state.offset - 50); viewMessages().catch(fail); }; $('#next').onclick = () => { state.offset += 50; viewMessages().catch(fail); }; }
+  wireMsgs(main, () => viewMessages().catch(fail));
+}
+
+// ------------------------------------------------------------------ phones
+let phonesCache = [];
+async function viewPhones() {
+  phonesCache = await api('phones');
+  const cfg = (await api('config')).config;
+  const main = $('#main');
+  const draw = () => {
+    const q = state.pq.replace(/\D/g, '') || state.pq;
+    const rows = phonesCache.filter((p) => (state.pfilter === 'all' || p.status === state.pfilter || (state.pfilter === 'custom' && p.has_rules && (p.max_q != null || p.per || p.per_call != null || p.instructions))) &&
+      (!state.pq || p.phone.includes(q) || p.name.includes(state.pq)));
+    const count = (k) => phonesCache.filter((p) => p.status === k).length;
+    $('#plist').innerHTML = rows.length ? '<div class="table-wrap"><table><thead><tr><th>טלפון</th><th>מצב</th><th>שימוש בתקופה</th><th class="hide-sm">הגבלות</th><th class="hide-sm">שאלות בסך הכל</th><th class="hide-sm">אחרון</th></tr></thead><tbody>' +
+      rows.map((p) => {
+        const [st, c] = STATUS[p.status];
+        const own = [p.max_q != null || p.per ? 'מכסה' : '', p.per_call != null ? 'לשיחה' : '', p.instructions ? (p.instr_mode === 'replace' ? 'הנחיות במקום' : 'הנחיות') : ''].filter(Boolean);
+        return '<tr class="click" data-open="' + esc(p.phone) + '"><td>' + phoneLabel(p.phone, p.name) + '</td>' +
+          '<td><span class="chip ' + c + '">' + st + '</span>' + (!p.allowed && p.status !== 'blocked' ? ' <span class="chip warn">לא מורשה</span>' : '') + '</td>' +
+          '<td class="num">' + (p.limit > 0 ? num(p.used) + ' / ' + num(p.limit) + ' <span class="muted small">' + perText(p.eff_per) + '</span>' : num(p.used) + ' <span class="muted small">ללא הגבלה</span>') + '</td>' +
+          '<td class="hide-sm">' + (own.length ? own.map((o) => '<span class="chip accent">' + o + '</span>').join(' ') : '<span class="muted small">כלליות</span>') + '</td>' +
+          '<td class="hide-sm num">' + num(p.total) + '</td><td class="hide-sm muted small">' + ago(p.last_at) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="empty">' + ic('users') + 'אין טלפונים להצגה</div>';
+    $$('[data-open]', main).forEach((tr) => { tr.onclick = () => openPhone(tr.dataset.open); });
+    $$('[data-pf]', main).forEach((b) => b.classList.toggle('on', b.dataset.pf === state.pfilter));
+    $('#cnt-allowed').textContent = count('allowed'); $('#cnt-blocked').textContent = count('blocked');
+  };
+  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>' + (cfg.access === 'all'
+    ? 'כרגע <b>כל מספר מזוהה</b> יכול להשתמש בשלוחה, חוץ ממספרים חסומים.'
+    : 'כרגע רק מספרים שסומנו <b>מורשה</b> יכולים להשתמש בשלוחה.') +
+    ' המכסה הכללית: ' + (cfg.maxQ > 0 ? num(cfg.maxQ) + ' שאלות ' + perText(cfg.per) : 'ללא הגבלה') + ', ועד ' + num(cfg.perCall) + ' שאלות בשיחה. ' +
+    '<button class="link" id="gorules">שינוי</button></div></div>' +
+    '<div class="card"><div class="card-h"><div class="search">' + ic('search') + '<input id="pq" placeholder="חיפוש לפי מספר או שם" value="' + esc(state.pq) + '"></div>' +
+    '<div class="seg"><button data-pf="all">הכל</button><button data-pf="allowed">מורשים <span class="count" id="cnt-allowed"></span></button><button data-pf="blocked">חסומים <span class="count" id="cnt-blocked"></span></button><button data-pf="custom">עם הגדרות אישיות</button></div>' +
+    '<button class="btn primary" id="addp">' + ic('plus') + ' הוספת טלפון</button></div><div id="plist"></div></div>';
+  $('#gorules').onclick = () => showTab('rules');
+  $('#pq').oninput = (e) => { state.pq = e.target.value.trim(); draw(); };
+  $$('[data-pf]').forEach((b) => { b.onclick = () => { state.pfilter = b.dataset.pf; draw(); }; });
+  $('#addp').onclick = () => openPhone('');
+  draw();
+}
+
+async function openPhone(phone) {
+  const p = phone ? await api('phones/' + encodeURIComponent(phone)) : { phone: '', name: '', status: 'default', max_q: null, per: null, per_call: null, instructions: '', instr_mode: 'add', has_rules: false, used: 0, total: 0, limit: 0 };
+  const cfg = (await api('config')).config;
+  const recent = phone ? (await api('messages?phone=' + encodeURIComponent(phone))).rows.slice(0, 5) : [];
+  const d = dialog(phone ? ic('phone') + ' ' + phoneLabel(p.phone, p.name) : ic('plus') + ' הוספת טלפון',
+    (phone ? '<div class="row" style="margin-bottom:14px;gap:14px"><span class="chip ' + STATUS[p.status][1] + '">' + STATUS[p.status][0] + '</span>' +
+      '<span>שימוש בתקופה הנוכחית: <b>' + num(p.used) + '</b>' + (p.limit > 0 ? ' מתוך ' + num(p.limit) + ' ' + perText(p.eff_per) : ' (ללא הגבלה)') + '</span>' +
+      '<span class="muted">' + num(p.total) + ' שאלות בסך הכל</span></div>' : '') +
+    '<form id="pf"><div class="grid2">' +
+    (phone ? '' : '<label class="f">מספר טלפון<input name="phone" required inputmode="tel" dir="ltr" placeholder="05XXXXXXXX"></label>') +
+    '<label class="f">שם לזיהוי (לא חובה)<input name="name" maxlength="80" value="' + esc(p.name) + '"></label>' +
+    '<label class="f">מצב<select name="status">' + Object.entries(STATUS).map(([k, [t]]) => '<option value="' + k + '"' + (p.status === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '</div><p class="hint">' + (cfg.access === 'all' ? '"רגיל" ו"מורשה" יכולים להשתמש כרגע (כל מספר מזוהה מורשה). "חסום" לא יכול.' : 'כרגע רק "מורשה" יכול להשתמש. "רגיל" ו"חסום" שומעים שאין להם הרשאה.') + '</p>' +
+    '<div class="section-t">' + ic('shield') + ' הגבלות אישיות <span class="muted small" style="font-weight:400">ריק = כמו בהגדרה הכללית</span></div><div class="grid2">' +
+    '<label class="f">כמה שאלות (0 = ללא הגבלה)<input name="max_q" type="number" min="0" max="99999" value="' + (p.max_q ?? '') + '" placeholder="כללי: ' + cfg.maxQ + '"></label>' +
+    '<label class="f">בכל<span>' + perPicker('pper', p.per, true) + '</span></label>' +
+    '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label></div>' +
+    '<div class="section-t">' + ic('spark') + ' הנחיות אישיות ל-AI</div>' +
+    '<textarea name="instructions" rows="4" maxlength="8000" placeholder="למשל: ענה תמיד באנגלית. או: המתקשר הוא תלמיד, הסבר בפשטות">' + esc(p.instructions) + '</textarea>' +
+    '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (p.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
+    '<label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="replace"' + (p.instr_mode === 'replace' ? ' checked' : '') + '> במקום ההנחיות הכלליות</label></div>' +
+    '<p class="hint">הכללים הקבועים (תשובה קצרה, טקסט רגיל להקראה) נשלחים תמיד.</p>' +
+    '<p class="err" id="perr"></p></form>' +
+    (recent.length ? '<div class="section-t">' + ic('chat') + ' שאלות אחרונות</div><div class="card" style="margin:0">' + recent.map((m) => msgItem(m)).join('') + '</div>' : ''),
+    '<button class="btn primary" id="psave">' + ic('check') + ' שמירה</button>' +
+    (phone ? '<button class="btn" id="pmsgs">' + ic('chat') + ' כל השאלות</button><button class="btn" id="preset">' + ic('reset') + ' איפוס המונה</button>' +
+      (p.has_rules ? '<button class="btn danger" id="pdel">' + ic('trash') + ' הסרת ההגדרות</button>' : '') : ''));
+  wirePer(d);
+  $$('[data-phone]', d).forEach((b) => { b.onclick = () => {}; });
+  $('#psave').onclick = async () => {
+    const f = new FormData($('#pf'));
+    const target = phone || String(f.get('phone') || '').trim();
+    try {
+      if (!target) throw new Error('הקלידו מספר טלפון');
+      await api('phones/' + encodeURIComponent(target), { method: 'PUT', body: {
+        name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'pper') || null, per_call: f.get('per_call'),
+        instructions: f.get('instructions'), instr_mode: f.get('instr_mode'),
+      } });
+      d.close(); toast('נשמר'); if (state.tab === 'phones') viewPhones().catch(fail);
+    } catch (e) { $('#perr').textContent = e.message; }
+  };
+  if (!phone) return;
+  $('#pmsgs').onclick = () => { d.close(); state.phone = phone; state.offset = 0; state.q = ''; showTab('messages'); };
+  $('#preset').onclick = async () => {
+    if (!(await ask({ title: 'איפוס המונה', text: 'מעכשיו המספר יכול לשאול שוב את כל המכסה. השאלות הקודמות נשארות בהיסטוריה.', ok: 'איפוס' }))) return;
+    try { await api('phones/' + encodeURIComponent(phone) + '/reset', { method: 'POST' }); toast('המונה אופס'); openPhone(phone); if (state.tab === 'phones') viewPhones().catch(fail); } catch (e) { fail(e); }
+  };
+  if ($('#pdel')) $('#pdel').onclick = async () => {
+    if (!(await ask({ title: 'הסרת ההגדרות', text: 'השם, המצב, ההגבלות וההנחיות האישיות יימחקו, והמספר יחזור להגדרות הכלליות. השאלות נשארות.', ok: 'הסרה', danger: true }))) return;
+    try { await api('phones/' + encodeURIComponent(phone), { method: 'DELETE' }); d.close(); toast('ההגדרות הוסרו'); if (state.tab === 'phones') viewPhones().catch(fail); } catch (e) { fail(e); }
+  };
+}
+
+// ------------------------------------------------------------------ rules (general limits and instructions)
+const sw = (name, on, title, sub) => '<label class="switch"><input type="checkbox" name="' + name + '"' + (on ? ' checked' : '') + '><div><b>' + title + '</b><span>' + sub + '</span></div></label>';
+
+async function viewRules() {
+  const { config: c, defaults } = await api('config');
+  const main = $('#main');
+  main.innerHTML = '<form id="rf" class="card"><div class="card-h"><h3>' + ic('shield') + ' הגבלות והנחיות לכולם</h3></div><div class="card-b">' +
+    '<div class="section-t">' + ic('phone') + ' השלוחה</div><div class="grid2">' +
+    sw('enabled', c.enabled, 'השלוחה פתוחה', 'כשסגורה, מתקשרים שומעים "השירות סגור כעת"') +
+    '<label class="f">מי מורשה להשתמש<select name="access"><option value="all"' + (c.access === 'all' ? ' selected' : '') + '>כל מספר מזוהה, חוץ מחסומים</option><option value="list"' + (c.access === 'list' ? ' selected' : '') + '>רק מספרים שסומנו "מורשה"</option></select></label>' +
+    '</div><p class="hint">מספר חסוי לא יכול להשתמש אף פעם, כי ההגבלות נספרות לפי מספר הטלפון. מורשים וחסומים מסמנים בלשונית "טלפונים והרשאות".</p>' +
+    '<div class="section-t">' + ic('week') + ' כמה שאלות</div><div class="grid2">' +
+    '<label class="f">כמה שאלות לכל טלפון (0 = ללא הגבלה)<input name="maxQ" type="number" min="0" max="99999" value="' + c.maxQ + '"></label>' +
+    '<label class="f">בכל<span>' + perPicker('gper', c.per, false) + '</span></label>' +
+    '<label class="f">כמה שאלות בשיחה אחת<input name="perCall" type="number" min="1" max="100" value="' + c.perCall + '"></label>' +
+    sw('sayRemaining', c.sayRemaining, 'להשמיע כמה שאלות נותרו', 'בתחילת השיחה: "נותרו לכם 7 שאלות היום"') +
+    '</div><p class="hint">שאלה נספרת רק כשהתקבלה עליה תשובה. תקלה לא נספרת. לטלפון מסוים אפשר לקבוע מכסה אחרת.</p>' +
+    '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI (לכל המתקשרים)</div>' +
+    '<textarea name="instructions" rows="8" maxlength="8000">' + esc(c.instructions) + '</textarea>' +
+    '<p class="hint">ההנחיות נשלחות ל-Gemini בכל שאלה, כהוראות מערכת. כאן קובעים על מה מותר ואסור לדבר, באיזה סגנון לענות, ומה לומר כשנשאלים על נושא אסור. לטלפון מסוים אפשר להוסיף הנחיות או להחליף אותן. ' +
+    '<button type="button" class="link" id="defi">החזרת ברירת המחדל</button></p>' +
+    '<div class="section-t">' + ic('chat') + ' מה שומעים בטלפון</div><div class="grid2">' +
+    '<label class="f">פתיח בתחילת השיחה<input name="greeting" maxlength="500" value="' + esc(c.greeting) + '"></label>' +
+    '<label class="f">אחרי כל תשובה<input name="nextPrompt" maxlength="500" value="' + esc(c.nextPrompt) + '"></label>' +
+    '</div></div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button><span class="muted small">שינוי חל מהשיחה הבאה</span></div></form>';
+  wirePer(main);
+  $('#defi').onclick = () => { $('[name=instructions]').value = defaults.instructions; };
+  $('#rf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api('config', { method: 'PUT', body: {
+        enabled: f.has('enabled'), access: f.get('access'), maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
+        instructions: f.get('instructions'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
+      } });
+      toast('נשמר');
+    } catch (err) { fail(err); }
+  };
+}
+
+// ------------------------------------------------------------------ test
+const testChat = [];
+async function viewTest() {
+  const main = $('#main');
+  const draw = () => {
+    $('#chat').innerHTML = testChat.length ? testChat.map((m) => '<div class="bubble q">' + esc(m.question) + '</div>' +
+      (m.error ? '<div class="bubble e">' + esc(m.error) + '</div>' : m.answer == null ? '<div class="bubble a muted">חושב…</div>' : '<div class="bubble a">' + esc(m.answer) + '<span class="meta">' + (m.ms / 1000).toFixed(1) + ' שנ׳ · ' + m.answer.length + ' תווים</span></div>')).join('')
+      : '<div class="empty">' + ic('spark') + 'כתבו שאלה כדי לבדוק איך השלוחה תענה, עם ההנחיות וההגדרות השמורות</div>';
+  };
+  main.innerHTML = '<div class="card"><div class="card-h"><h3>' + ic('spark') + ' בדיקה מהדפדפן</h3>' +
+    '<label class="row small muted">בתור הטלפון<input id="tph" dir="ltr" inputmode="tel" placeholder="כללי" style="width:140px" value="' + esc(store.get('ai_test_phone') || '') + '"></label>' +
+    '<button class="btn sm" id="tclear">' + ic('reset') + ' שיחה חדשה</button></div><div class="card-b"><div class="chat" id="chat"></div>' +
+    '<form id="tf" class="row"><input id="tq" class="grow" placeholder="השאלה, כמו שהמתקשר היה אומר אותה" autocomplete="off"><button class="btn primary">' + ic('send') + ' שליחה</button></form>' +
+    '<p class="hint">הבדיקה לא נרשמת בשיחות ולא נספרת במכסה. עם מספר טלפון, נשלחות גם ההנחיות האישיות שלו. <button class="link" id="tsys">מה נשלח ל-AI?</button></p></div></div>';
+  draw();
+  $('#tclear').onclick = () => { testChat.length = 0; draw(); };
+  $('#tph').onchange = (e) => store.set('ai_test_phone', e.target.value.trim() || null);
+  let lastSystem = '';
+  $('#tsys').onclick = () => dialog(ic('info') + ' ההוראות שנשלחות ל-Gemini', lastSystem ? '<pre style="direction:rtl;text-align:right">' + esc(lastSystem) + '</pre>' : '<p class="muted">שלחו שאלה קודם.</p>');
+  $('#tf').onsubmit = async (e) => {
+    e.preventDefault();
+    const question = $('#tq').value.trim();
+    if (!question) return;
+    $('#tq').value = '';
+    const history = testChat.filter((m) => m.answer).map((m) => ({ question: m.question, answer: m.answer }));
+    const item = { question, answer: null };
+    testChat.push(item); draw();
+    try {
+      const r = await api('test', { method: 'POST', body: { question, history, phone: $('#tph').value.trim() || null } });
+      Object.assign(item, { answer: r.answer, ms: r.ms }); lastSystem = r.system;
+      if (r.allowed === false) toast('שימו לב: למספר הזה אין הרשאה בשלוחה', true);
+    } catch (err) { item.error = err.message; }
+    draw();
+  };
+}
+
+// ------------------------------------------------------------------ setup
+async function viewSetup() {
+  const [{ config: c }, g, s] = await Promise.all([api('config'), api('gemini'), api('setup')]);
+  const link = location.origin + BASE + 'talk';
+  const ini = ['type=api', 'api_link=' + link, 'api_add_0=key=' + s.key, 'api_hangup_send=no'].join('\n');
+  const main = $('#main');
+  main.innerHTML =
+    '<div class="card"><div class="card-h"><h3>' + ic('key') + ' מפתח Gemini</h3>' + (g.has_key ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' מוגדר ' + esc(g.masked) + (g.source === 'env' ? ' (מהגדרות השרת)' : '') + '</span>' : '<span class="chip danger">לא מוגדר</span>') + '</div><div class="card-b">' +
+    '<p class="hint" style="margin-top:0">מפתח API של Google AI Studio (נוצר ב-aistudio.google.com, בלחיצה על Get API key). הוא נשמר בשרת ולא מוצג שוב בשלמותו.</p>' +
+    '<form id="gf" class="row" style="margin-top:10px"><input id="gk" class="grow" dir="ltr" placeholder="AIza…" autocomplete="off"><button class="btn primary">' + ic('check') + ' שמירה</button>' +
+    (g.source === 'db' ? '<button type="button" class="btn danger" id="gdel">' + ic('trash') + ' מחיקה</button>' : '') + '</form></div></div>' +
+
+    '<form id="mf" class="card"><div class="card-h"><h3>' + ic('spark') + ' המודל והתשובות</h3></div><div class="card-b"><div class="grid2">' +
+    '<label class="f">מודל<input name="model" dir="ltr" list="models" value="' + esc(c.model) + '"><datalist id="models"><option value="gemini-2.5-flash"><option value="gemini-2.5-flash-lite"><option value="gemini-2.5-pro"></datalist></label>' +
+    '<label class="f">אורך תשובה מקסימלי (תווים)<input name="maxChars" type="number" min="50" max="4000" value="' + c.maxChars + '"></label>' +
+    '<label class="f">יצירתיות (0 עד 2)<input name="temperature" type="number" min="0" max="2" step="0.1" value="' + c.temperature + '"></label>' +
+    '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
+    sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה" (במודלי flash 2.5). מומלץ בטלפון') +
+    sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
+    '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
+    '<label class="f">שפת הזיהוי<select name="lang">' + [['he-IL', 'עברית'], ['en-US', 'אנגלית'], ['ar-IL', 'ערבית'], ['ru-RU', 'רוסית'], ['fr-FR', 'צרפתית']].map(([v, t]) => '<option value="' + v + '"' + (c.lang === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f">שקט שמסיים את השאלה (שניות)<input name="silenceSec" type="number" min="1" max="10" value="' + c.silenceSec + '"></label>' +
+    '<label class="f">אורך שאלה מקסימלי (שניות)<input name="maxRecordSec" type="number" min="5" max="120" value="' + c.maxRecordSec + '"></label>' +
+    '</div></div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button></div></form>' +
+
+    '<div class="card"><div class="card-h"><h3>' + ic('phone') + ' הגדרת השלוחה בימות המשיח</h3><button class="btn sm" id="cp">' + ic('copy') + ' העתקה</button></div><div class="card-b">' +
+    '<p class="hint" style="margin-top:0">יוצרים שלוחה חדשה ומדביקים ב-ext.ini שלה. כל השאר נקבע כאן בממשק.</p><pre id="ini">' + esc(ini) + '</pre>' +
+    '<div class="row"><button class="btn sm danger" id="rot">' + ic('reset') + ' החלפת מפתח הגישה</button><span class="hint" style="margin:0">אחרי החלפה צריך לעדכן את השלוחה בימות המשיח</span></div></div></div>' +
+
+    '<form id="pwf" class="card"><div class="card-h"><h3>' + ic('lock') + ' סיסמת הממשק</h3></div><div class="card-b"><div class="grid2">' +
+    '<label class="f">הסיסמה הנוכחית<input name="current" type="password" required autocomplete="current-password"></label>' +
+    '<label class="f">סיסמה חדשה<input name="next" type="password" required minlength="4" autocomplete="new-password"></label>' +
+    '</div><p class="hint">אחרי ההחלפה, כל מי שמחובר במכשיר אחר יתנתק.</p><button class="btn primary">' + ic('check') + ' החלפה</button></div></form>' +
+
+    '<div class="card"><div class="card-h"><h3>' + ic('trash') + ' מחיקת היסטוריה</h3></div><div class="card-b row"><span class="grow muted small">מוחק את כל השאלות והתשובות. המונים של כל הטלפונים מתאפסים.</span><button class="btn danger" id="wipe">מחיקת כל השיחות</button></div></div>';
+
+  $('#gf').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('gemini', { method: 'PUT', body: { key: $('#gk').value.trim() } }); toast('המפתח נשמר'); viewSetup().catch(fail); } catch (err) { fail(err); }
+  };
+  if ($('#gdel')) $('#gdel').onclick = async () => {
+    if (!(await ask({ title: 'מחיקת המפתח', text: 'בלי מפתח השלוחה לא תוכל לענות.', ok: 'מחיקה', danger: true }))) return;
+    try { await api('gemini', { method: 'DELETE' }); toast('נמחק'); viewSetup().catch(fail); } catch (err) { fail(err); }
+  };
+  $('#mf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api('config', { method: 'PUT', body: {
+        model: f.get('model').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), lang: f.get('lang'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+      } });
+      toast('נשמר');
+    } catch (err) { fail(err); }
+  };
+  $('#cp').onclick = () => navigator.clipboard.writeText($('#ini').textContent).then(() => toast('הועתק'), fail);
+  $('#rot').onclick = async () => {
+    if (!(await ask({ title: 'החלפת מפתח הגישה', text: 'השלוחה בימות המשיח תפסיק לעבוד עד שתעדכנו בה את המפתח החדש.', ok: 'החלפה', danger: true }))) return;
+    try { await api('setup/rotate', { method: 'POST' }); toast('המפתח הוחלף'); viewSetup().catch(fail); } catch (err) { fail(err); }
+  };
+  $('#pwf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try { token = (await api('password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } })).token; store.set('ai_token', token); e.target.reset(); toast('הסיסמה הוחלפה'); } catch (err) { fail(err); }
+  };
+  $('#wipe').onclick = async () => {
+    if (!(await ask({ title: 'מחיקת כל השיחות', text: 'כל השאלות והתשובות יימחקו לצמיתות.', ok: 'מחיקת הכל', danger: true }))) return;
+    try { await api('messages?all=1', { method: 'DELETE' }); toast('נמחק'); } catch (err) { fail(err); }
+  };
+}
+
+render();
+</script>
+</body>
+</html>
+`;
