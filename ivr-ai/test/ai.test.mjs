@@ -351,3 +351,21 @@ test('music: with words sung by men only, or instrumental', async () => {
   assert.match(musicRules({ musicVocals: 'male' }, 'שלום עליכם'), /male voices only[\s\S]*No female voices[\s\S]*Lyrics \(sing these words\): שלום עליכם/);
   assert.equal(musicRules({ musicVocals: 'none' }, 'x'), 'Instrumental only, no vocals, no singing.');
 });
+
+test('a regular caller cannot list or play someone else\'s files; an admin can', async () => {
+  const { env } = await setup();
+  await env.DB.prepare(`INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, at, rec) VALUES ('o', 'q1', '0501111000', 'של אחר', 'x', 'ok', 1, '/aiq/o_1.wav')`).run();
+  const id = (await env.DB.prepare(`SELECT id FROM ai_messages`).first()).id;
+  const cfg = { webSearch: false, musicEnabled: false };
+  const user = callFunctions(env, { cfg, admin: false, phone: '0502222000' });
+  await assert.rejects(() => user.run('list_my_files', { phone: '0501111000' }), /אין הרשאה/);
+  assert.deepEqual((await user.run('list_my_files', {})).recordings, []);
+  await assert.rejects(() => user.run('play_file', { type: 'recording', id }), /לא נמצאה/);
+  await assert.rejects(() => user.run('set_phone', { phone: '0501111000', status: 'blocked' }), /אין פעולה/);
+  await assert.rejects(() => user.run('set_settings', { enabled: false }), /אין פעולה/);
+  assert.ok(!user.declarations.some((d) => ['set_phone', 'set_settings', 'set_service', 'get_account'].includes(d.name)));
+  const adm = callFunctions(env, { cfg, admin: true, phone: '0509990000' });
+  assert.equal((await adm.run('list_my_files', { phone: '0501111000' })).recordings[0].question, 'של אחר');
+  await adm.run('play_file', { type: 'recording', id });
+  assert.equal(adm.state.play, '/aiq/o_1');
+});

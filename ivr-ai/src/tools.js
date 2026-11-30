@@ -143,7 +143,7 @@ export const CALL_NOTE = [
 const CALL_DECLARATIONS = [
   { name: 'web_search', description: 'חיפוש מידע עדכני ברשת (Google). מחזיר את העובדות שנמצאו.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'מה לחפש, כולל מקום ותאריך כשצריך' } }, required: ['query'] } },
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
-  { name: 'list_my_files', description: 'הקבצים של המתקשר: הקלטות השאלות שלו, עם תאריך ונוסח, וקטעי המוזיקה שנוצרו לו. מנהל יכול לבקש של טלפון אחר.', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
+  { name: 'list_my_files', description: 'הקבצים של המתקשר עצמו: הקלטות השאלות שלו, עם תאריך ונוסח, וקטעי המוזיקה שנוצרו לו. רק מנהל יכול לבקש של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
   { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה: הקלטה או מוזיקה, לפי המזהה מהרשימה.', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' } }, required: ['description'] } },
 ];
@@ -167,7 +167,14 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fe
         return { found: r.text };
       }
       if (name === 'end_call') { state.hangup = true; return { done: true }; }
-      if (name === 'list_my_files') return listFiles(env, admin && args.phone ? await who(env, args.phone) : phone);
+      if (name === 'list_my_files') {
+        if (args.phone && !admin) {
+          // a regular caller hears only their own files; say so plainly, so the AI does not present them as someone else's
+          const asked = normalizePhone(args.phone);
+          if (asked !== phone) throw new Error('אין הרשאה: מתקשר יכול לשמוע רק את הקבצים שלו עצמו, לא של אחרים');
+        }
+        return listFiles(env, admin && args.phone ? await who(env, args.phone) : phone);
+      }
       if (name === 'play_file') { state.play = await filePath(env, { type: args.type, id: args.id, phone, admin }); return { will_play_after_your_answer: true }; }
       if (name === 'create_music') return startMusic(env, { cfg, key, phone, admin, prompt: args.description, lyrics: args.lyrics, ctx, fetchImpl });
       if (adm) return adm.run(name, args);
