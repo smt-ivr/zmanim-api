@@ -367,6 +367,18 @@ function msgItem(m, { del = false } = {}) {
     '<div class="msg-q">' + esc(m.question) + '</div>' +
     (m.status === 'error' ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '<div class="msg-a">' + esc(m.answer) + '</div>') + '</div>';
 }
+/** Plays an audio file from the API (a recording or music). */
+async function playUrl(btn, path) {
+  if (wireMsgs.audio) { wireMsgs.audio.pause(); wireMsgs.audio = null; }
+  btn.disabled = true;
+  try {
+    const res = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token } });
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
+    const url = URL.createObjectURL(await res.blob());
+    const a = new Audio(url); wireMsgs.audio = a; a.onended = () => URL.revokeObjectURL(url); await a.play();
+  } catch (e) { fail(e); }
+  btn.disabled = false;
+}
 function wireMsgs(root, reload) {
   $$('[data-play]', root).forEach((b) => {
     b.onclick = async () => {
@@ -412,6 +424,15 @@ async function viewHome() {
     '<span>' + num(s.total) + ' שאלות ב-' + num(s.calls) + ' שיחות מאז ההתחלה</span></div></div>' +
     '<div class="card"><div class="card-h"><h3>' + ic('chat') + ' שאלות אחרונות</h3><button class="btn sm" data-go="messages">לכל השיחות</button></div>' +
     (s.recent.length ? s.recent.map((m) => msgItem(m)).join('') : '<div class="empty">' + ic('chat') + 'עדיין לא נשאלו שאלות</div>') + '</div>';
+  const media = await api('media').catch(() => []);
+  if (media.length) {
+    $('#main').insertAdjacentHTML('beforeend', '<div class="card"><div class="card-h"><h3>' + ic('today') + ' מוזיקה שנוצרה</h3></div>' + media.slice(0, 15).map((m) =>
+      '<div class="msg"><div class="msg-h">' + phoneLabel(m.phone, m.name) + '<span>' + fmtDate(m.at) + '</span>' +
+      ({ pending: '<span class="chip warn">בהכנה</span>', ready: '<span class="chip ok">מוכן</span>', error: '<span class="chip danger">נכשל</span>' }[m.status] || '') + '<span class="grow"></span>' +
+      (m.status === 'ready' ? '<button class="btn ghost sm" data-mplay="' + m.id + '">' + ic('send') + ' השמעה</button>' : '') + '</div>' +
+      '<div class="msg-q">' + esc(m.prompt) + '</div>' + (m.error ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '') + '</div>').join('') + '</div>');
+    $$('[data-mplay]').forEach((b) => { b.onclick = () => playUrl(b, 'media/' + b.dataset.mplay + '/audio'); });
+  }
   $$('[data-go]').forEach((b) => { b.onclick = () => showTab(b.dataset.go); });
   wireMsgs($('#main'), viewHome);
 }
@@ -648,6 +669,8 @@ async function viewSetup() {
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     sw('keepRecordings', c.keepRecordings, 'לשמור את הקלטות השאלות', 'נשמרות בימות המשיח בתיקייה aiq, ואפשר לשמוע אותן בלשונית שיחות. כבוי: נמחקות מיד אחרי השליחה ל-Gemini') +
+    sw('musicEnabled', c.musicEnabled, 'יצירת מוזיקה', 'מתקשר יכול לבקש קטע מוזיקה (בלי שירה). נוצר ברקע בערך דקה, ואפשר לשמוע אותו בשיחה') +
+    '<label class="f">קטעי מוזיקה לטלפון ביום<input name="musicPerDay" type="number" min="0" max="100" value="' + c.musicPerDay + '"></label>' +
     sw('webSearch', c.webSearch, 'חיפוש באינטרנט', 'ה-AI יכול לבדוק באינטרנט (Google Search): מזג אוויר, חדשות, שעות פתיחה. החיפוש עולה בנפרד ב-Gemini מעבר למכסה החינמית') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
     '<label class="f">איך מקבלים את השאלה<select name="listenMode"><option value="record"' + (c.listenMode !== 'voice' ? ' selected' : '') + '>הקלטה ושליחה ל-Gemini (בלי יחידות זיהוי דיבור)</option><option value="voice"' + (c.listenMode === 'voice' ? ' selected' : '') + '>זיהוי דיבור של ימות המשיח (עולה יחידות)</option></select></label>' +
@@ -726,7 +749,7 @@ async function viewSetup() {
     try {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
-        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), musicEnabled: f.has('musicEnabled'), musicPerDay: f.get('musicPerDay'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
 voice: f.get('voice'), ttsVoice: f.get('ttsVoice'), ttsModel: String(f.get('ttsModel') || '').trim(),
                 ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });

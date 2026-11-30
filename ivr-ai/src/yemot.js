@@ -56,13 +56,13 @@ export async function session(token, fetchImpl = fetch) {
 }
 
 /** Uploads a WAV file (Yemot converts it). Returns the path for playing: "/aiq/name" (no extension). */
-export async function upload(token, path, bytes, fetchImpl = fetch) {
+export async function upload(token, path, bytes, fetchImpl = fetch, mime = 'audio/wav') {
   if (!token) throw new YemotError('לא הוגדר טוקן של ימות המשיח');
   const body = new FormData();
   body.append('token', token);
-  body.append('path', `ivr2:${path}.wav`);
+  body.append('path', `ivr2:${path}.wav`); // converted to wav by Yemot (convertAudio)
   body.append('convertAudio', '1');
-  body.append('file', new Blob([bytes], { type: 'audio/wav' }), 'answer.wav');
+  body.append('file', new Blob([bytes], { type: mime }), /mpeg|mp3/i.test(mime) ? 'audio.mp3' : 'audio.wav');
   let res;
   try { res = await fetchImpl(`${API}UploadFile`, { method: 'POST', body, signal: AbortSignal.timeout(20000) }); }
   catch (e) { throw new YemotError(`אין חיבור לימות המשיח: ${e?.message || e}`); }

@@ -195,7 +195,7 @@ const ROUTES = [
     try {
       const instructions = [rules.instructions, CALL_NOTE, rules.admin && ADMIN_NOTE].filter(Boolean).join('\n\n');
       const key = await geminiKey(env);
-      const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: `test:${phone}`, fetchImpl: ctx.fetchImpl });
+      const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: phone || 'test', ctx: ctx.ctx, fetchImpl: ctx.fetchImpl });
       const r = await ask({ key, cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, functions: fns });
       return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(instructions, cfg), actions: r.actions, allowed: rules.allowed });
     } catch (e) {
@@ -226,19 +226,29 @@ const ROUTES = [
       return new Response(audio, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' } });
     } catch (e) { if (e instanceof AiError) throw new HttpError(502, e.message); throw e; }
   }],
+  ['GET', /^media$/, async (env) => json(await all(env, `SELECT m.*, p.name FROM ai_media m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 100`))],
+  ['GET', /^media\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {
+    const row = await first(env, `SELECT path FROM ai_media WHERE id = ? AND status = 'ready'`, +m[1]);
+    if (!row?.path) throw new HttpError(404, 'הקובץ לא נמצא');
+    try {
+      const audio = await download(await yemotToken(env), `${row.path}.wav`, ctx.fetchImpl);
+      return new Response(audio, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'private, max-age=3600' } });
+    } catch (e) { if (e instanceof YemotError) throw new HttpError(502, e.message); throw e; }
+  }],
   ['GET', /^setup$/, async (env) => json({ key: await getKey(env) })],
   ['GET', /^ini$/, async (env, req, url) => json({ ini: extIni(await getConfig(env), await getKey(env), url.searchParams.get('link') || '') })],
   ['POST', /^setup\/rotate$/, async (env) => json({ key: await rotateKey(env) })],
 ];
 
 export async function handleAdmin(request, env, sub, ctx = {}) {
+  const waitCtx = ctx.ctx;
   const url = new URL(request.url);
   try {
     for (const [method, re, fn, opts = {}] of ROUTES) {
       const m = re.exec(sub);
       if (!m || method !== request.method) continue;
       if (!opts.open) await checkToken(env, request);
-      return await fn(env, request, url, m, { fetchImpl: ctx.fetchImpl || fetch });
+      return await fn(env, request, url, m, { fetchImpl: ctx.fetchImpl || fetch, ctx: waitCtx });
     }
     return json({ error: 'לא נמצא' }, 404);
   } catch (err) {

@@ -35,6 +35,18 @@ export const SCHEMA = [
     at INTEGER NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ai_messages_q ON ai_messages (call_id, q_name)`,
+  // Music the AI made for a caller (uploaded to Yemot, played on request).
+  `CREATE TABLE IF NOT EXISTS ai_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'music',
+    prompt TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending | ready | error
+    path TEXT,
+    error TEXT,
+    at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS ai_media_phone ON ai_media (phone, at)`,
   `CREATE INDEX IF NOT EXISTS ai_messages_phone ON ai_messages (phone, at)`,
   `CREATE INDEX IF NOT EXISTS ai_messages_at ON ai_messages (at)`,
 ];
@@ -115,6 +127,9 @@ export const DEFAULTS = {
   ttsModel: 'gemini-3.8-flash-tts',
   ttsVoice: 'Orus',
   keepRecordings: true,   // keep the recorded questions in Yemot (folder aiq) to listen to them later; off = deleted after use
+  musicEnabled: true,     // callers may ask for music, made by a Google music model in the background
+  musicModel: 'lyria-3-clip-preview',
+  musicPerDay: 3,         // pieces per phone per day (admins: no limit)
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
@@ -154,6 +169,9 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     ttsModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.ttsModel ?? '')) ? String(c.ttsModel) : base.ttsModel,
     ttsVoice: /^[A-Za-z]{2,30}$/.test(String(c.ttsVoice ?? '')) ? String(c.ttsVoice) : base.ttsVoice,
     keepRecordings: bool(c.keepRecordings, base.keepRecordings),
+    musicEnabled: bool(c.musicEnabled, base.musicEnabled),
+    musicModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.musicModel ?? '')) ? String(c.musicModel) : base.musicModel,
+    musicPerDay: int(c.musicPerDay, 0, 100, base.musicPerDay),
     webSearch: bool(c.webSearch, base.webSearch),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,

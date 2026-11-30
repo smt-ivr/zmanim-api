@@ -199,7 +199,7 @@ function stripBase(env, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { path, redirect } = stripBase(env, url);
     if (redirect) return Response.redirect(redirect, 301);
@@ -209,7 +209,7 @@ export default {
     // Separate project living in /ivr-minutes (own folder and minutes_* tables): minutes added by phone, with its own admin page.
     if (path === '/ivr-minutes' || path.startsWith('/ivr-minutes/')) return ivrMinutes(request, env, path.slice('/ivr-minutes'.length));
     // Separate project living in /ivr-ai (own folder and ai_* tables): questions to Google Gemini by phone, with its own admin page.
-    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return ivrAi(request, env, path.slice('/ivr-ai'.length));
+    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return ivrAi(request, env, path.slice('/ivr-ai'.length), ctx);
 
     if (path === '/admin') return Response.redirect(`${url.origin}${(env.BASE_PATH || '').replace(/\/$/, '')}/admin/${url.search}`, 301);
     if (!path.startsWith('/api/') && path !== '/api') {
