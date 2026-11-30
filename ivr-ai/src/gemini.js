@@ -25,14 +25,17 @@ export function shorten(text, max) {
   return (end > max * 0.4 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '')).trim();
 }
 
-const AUDIO_TASK = 'בהקלטה המצורפת המתקשר מדבר אליך בטלפון. כתוב קודם שורה שמתחילה ב"שאלה:" ובה בדיוק מה שהמתקשר אמר, ואחריה שורה שמתחילה ב"תשובה:" ובה התשובה שלך, לפי כל ההנחיות. אם בהקלטה לא נשמע דיבור ברור, כתוב רק "שאלה:" ולא יותר.';
+const AUDIO_TASK = 'בהקלטה המצורפת המתקשר מדבר אליך בטלפון. כתוב קודם שורה שמתחילה ב"דובר:" ובה אחת מהמילים גבר, אישה או ילד, לפי הקול. אחריה שורה שמתחילה ב"שאלה:" ובה בדיוק מה שהמתקשר אמר, ואחריה שורה שמתחילה ב"תשובה:" ובה התשובה שלך, לפי כל ההנחיות, בלשון שמתאימה לדובר (זכר או נקבה). אם בהקלטה לא נשמע דיבור ברור, כתוב רק "שאלה:" ולא יותר.';
 
-/** "שאלה: …\nתשובה: …" -> { question, answer }. */
+/** "דובר: …\nשאלה: …\nתשובה: …" -> { speaker, question, answer }. */
 export function parseAudioReply(text) {
-  const t = String(text).replace(/^```\w*\s*|\s*```$/g, '').trim();
+  let t = String(text).replace(/^```\w*\s*|\s*```$/g, '').trim();
+  let speaker = null;
+  const sp = /^\s*(?:דובר|speaker)\s*:\s*(\S+)[^\n]*\n?/i.exec(t);
+  if (sp) { speaker = /^(גבר|אישה|ילד)/.exec(sp[1])?.[1] || null; t = t.slice(sp[0].length); }
   const m = /^\s*(?:שאלה|question)\s*:\s*([\s\S]*?)(?:\n\s*(?:תשובה|answer)\s*:\s*([\s\S]*))?$/i.exec(t);
-  if (!m) return { question: '(הקלטה)', answer: t };
-  return { question: m[1].trim(), answer: (m[2] || '').trim() };
+  if (!m) return { speaker, question: '(הקלטה)', answer: t };
+  return { speaker, question: m[1].trim(), answer: (m[2] || '').trim() };
 }
 
 /**
@@ -110,7 +113,7 @@ export async function ask({ key, cfg, instructions, question, audio = null, hist
     if (!text) throw new AiError(`Gemini לא החזיר תשובה${cand?.finishReason ? ` (${cand.finishReason})` : ''}`);
     if (!audio) return { text: shorten(text, cfg.maxChars), tokens, actions };
     const r = parseAudioReply(text);
-    return { question: r.question, text: r.question ? shorten(r.answer, cfg.maxChars) : '', tokens, actions };
+    return { speaker: r.speaker, question: r.question, text: r.question ? shorten(r.answer, cfg.maxChars) : '', tokens, actions };
   }
 }
 

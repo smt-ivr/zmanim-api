@@ -174,14 +174,24 @@ test('record mode: the recording is downloaded from Yemot, sent to Gemini as aud
     const b = JSON.parse(opts.body);
     assert.equal(b.contents.at(-1).parts[0].inlineData.mimeType, 'audio/wav');
     assert.equal(b.contents.at(-1).parts[0].inlineData.data, 'UklGRgECAw==');
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: say.question ? `שאלה: ${say.question}\nתשובה: ${say.answer}` : 'שאלה:' }] } }] }));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: say.question ? `דובר: גבר\nשאלה: ${say.question}\nתשובה: ${say.answer}` : 'שאלה:' }] } }] }));
   };
   const r = await call(env, { ...base, q1: '/aiq/abc123_1.wav' }, f);
   assert.match(r, /^read=t-אינני יודע את השעה\..*=q2,no,record,\/aiq,abc123_2,/);
   assert.ok(seen[0].includes('DownloadFile') && seen[0].includes('path=ivr2%3A%2Faiq%2Fabc123_1.wav'));
-  assert.ok(seen.at(-1).includes('FileAction') && seen.at(-1).includes('action=delete'));
-  const row = await env.DB.prepare(`SELECT question, answer FROM ai_messages WHERE q_name = 'q1'`).first();
-  assert.deepEqual(row, { question: 'מה השעה', answer: 'אינני יודע את השעה.' });
+  assert.ok(!seen.some((u) => u.includes('FileAction'))); // kept by default, to listen to later
+  const row = await env.DB.prepare(`SELECT question, answer, rec, speaker FROM ai_messages WHERE q_name = 'q1'`).first();
+  assert.deepEqual(row, { question: 'מה השעה', answer: 'אינני יודע את השעה.', rec: '/aiq/abc123_1.wav', speaker: 'גבר' });
+  const tokenA = await loginToken(env);
+  const id = (await env.DB.prepare(`SELECT id FROM ai_messages WHERE q_name = 'q1'`).first()).id;
+  const audioRes = await handleAdmin(new Request('https://x/api/messages/' + id + '/audio', { headers: { Authorization: 'Bearer ' + tokenA } }), env, `messages/${id}/audio`, { fetchImpl: f });
+  assert.equal(audioRes.headers.get('Content-Type'), 'audio/wav');
+  // with keeping off, the recording is deleted after use
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'record', keepRecordings: false }));
+  seen.length = 0;
+  await call(env, { ...base, ApiCallId: 'k2', q1: 'x' }, f);
+  assert.ok(seen.some((u) => u.includes('FileAction') && u.includes('k2_1.wav')));
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'record' }));
   // silence: asked once more, then the call ends; nothing is counted
   say = { question: '', answer: '' };
   assert.match(await call(env, { ...base, q1: 'x', q2: 'x' }, f), /^read=t-לא שמעתי את השאלה.*=q3,/);

@@ -5,7 +5,7 @@ import {
   perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
 import { AiError, ask, listModels, speak, systemText } from './gemini.js';
-import { checkToken as checkYemot, YemotError } from './yemot.js';
+import { checkToken as checkYemot, download, remove, yemotToken, YemotError } from './yemot.js';
 import { ADMIN_NOTE, adminFunctions } from './tools.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -95,7 +95,21 @@ const ROUTES = [
     const rows = await all(env, `SELECT m.*, p.name FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ${w} ORDER BY m.id DESC LIMIT 50 OFFSET ?`, ...params, offset);
     return json({ total, rows });
   }],
-  ['DELETE', /^messages\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_messages WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  ['DELETE', /^messages\/(\d+)$/, async (env, req, url, m, ctx) => {
+    const row = await first(env, `SELECT rec FROM ai_messages WHERE id = ?`, +m[1]);
+    if (row?.rec) await remove(await yemotToken(env), row.rec, ctx.fetchImpl); // the recording too
+    await run(env, `DELETE FROM ai_messages WHERE id = ?`, +m[1]);
+    return json({ ok: true });
+  }],
+  // The recorded question, from Yemot (for listening in the page).
+  ['GET', /^messages\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {
+    const row = await first(env, `SELECT rec FROM ai_messages WHERE id = ?`, +m[1]);
+    if (!row?.rec) throw new HttpError(404, 'אין הקלטה לשאלה הזו');
+    try {
+      const audio = await download(await yemotToken(env), row.rec, ctx.fetchImpl);
+      return new Response(audio, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'private, max-age=3600' } });
+    } catch (e) { if (e instanceof YemotError) throw new HttpError(502, e.message); throw e; }
+  }],
   ['DELETE', /^messages$/, async (env, req, url) => {
     const phone = url.searchParams.get('phone');
     if (phone) await run(env, `DELETE FROM ai_messages WHERE phone = ?`, phoneParam(phone));

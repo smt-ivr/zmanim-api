@@ -361,11 +361,26 @@ function msgItem(m, { del = false } = {}) {
   return '<div class="msg"><div class="msg-h">' + ic('phone', ' style="width:14px;height:14px"') + '<button class="link" data-phone="' + esc(m.phone) + '">' + phoneLabel(m.phone, m.name) + '</button>' +
     '<span>' + fmtDate(m.at) + '</span>' + (m.ms ? '<span class="chip">' + (m.ms / 1000).toFixed(1) + ' שנ׳</span>' : '') +
     (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + '<span class="grow"></span>' +
+    (m.speaker ? '<span class="chip">' + esc(m.speaker) + '</span>' : '') +
+    (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '" title="השמעת ההקלטה">' + ic('send') + ' הקלטה</button>' : '') +
     (del ? '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button>' : '') + '</div>' +
     '<div class="msg-q">' + esc(m.question) + '</div>' +
     (m.status === 'error' ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '<div class="msg-a">' + esc(m.answer) + '</div>') + '</div>';
 }
 function wireMsgs(root, reload) {
+  $$('[data-play]', root).forEach((b) => {
+    b.onclick = async () => {
+      if (wireMsgs.audio) { wireMsgs.audio.pause(); wireMsgs.audio = null; }
+      b.disabled = true;
+      try {
+        const res = await fetch(API + 'messages/' + b.dataset.play + '/audio', { headers: { Authorization: 'Bearer ' + token } });
+        if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
+        const url = URL.createObjectURL(await res.blob());
+        const a = new Audio(url); wireMsgs.audio = a; a.onended = () => URL.revokeObjectURL(url); await a.play();
+      } catch (e) { fail(e); }
+      b.disabled = false;
+    };
+  });
   $$('[data-phone]', root).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
   $$('[data-del]', root).forEach((b) => {
     b.onclick = async () => {
@@ -632,6 +647,7 @@ async function viewSetup() {
     '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
+    sw('keepRecordings', c.keepRecordings, 'לשמור את הקלטות השאלות', 'נשמרות בימות המשיח בתיקייה aiq, ואפשר לשמוע אותן בלשונית שיחות. כבוי: נמחקות מיד אחרי השליחה ל-Gemini') +
     sw('webSearch', c.webSearch, 'חיפוש באינטרנט', 'ה-AI יכול לבדוק באינטרנט (Google Search): מזג אוויר, חדשות, שעות פתיחה. החיפוש עולה בנפרד ב-Gemini מעבר למכסה החינמית') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +
     '<label class="f">איך מקבלים את השאלה<select name="listenMode"><option value="record"' + (c.listenMode !== 'voice' ? ' selected' : '') + '>הקלטה ושליחה ל-Gemini (בלי יחידות זיהוי דיבור)</option><option value="voice"' + (c.listenMode === 'voice' ? ' selected' : '') + '>זיהוי דיבור של ימות המשיח (עולה יחידות)</option></select></label>' +
@@ -710,7 +726,7 @@ async function viewSetup() {
     try {
       await api('config', { method: 'PUT', body: {
         model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
-        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
+        noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
 voice: f.get('voice'), ttsVoice: f.get('ttsVoice'), ttsModel: String(f.get('ttsModel') || '').trim(),
                 ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),
       } });

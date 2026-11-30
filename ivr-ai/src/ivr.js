@@ -151,12 +151,13 @@ async function onQuestion(c, { n, value }) {
       functions: rules.admin ? adminFunctions(env, c.phone) : null,
     });
     const question = record ? r.question : value;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens: r.tokens } : { status: 'empty', question: '', answer: '', error: null, tokens: r.tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens: r.tokens, speaker: r.speaker || null } : { status: 'empty', question: '', answer: '', error: null, tokens: r.tokens };
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
   }
-  if (record && token) await remove(token, path, c.fetchImpl);
+  const keep = record && cfg.keepRecordings && row.status !== 'empty';
+  if (record && token && !keep) await remove(token, path, c.fetchImpl);
   if (row.status === 'ok' && cfg.voice === 'gemini' && token) {
     // A Gemini voice: the answer is spoken by a TTS model and uploaded to Yemot; on any failure Yemot reads the text.
     try {
@@ -164,8 +165,8 @@ async function onQuestion(c, { n, value }) {
       row.audio = await upload(token, answerPath(callId, n), audio, c.fetchImpl);
     } catch (e) { console.error('[ivr-ai] voice', e?.message || e); }
   }
-  await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec());
+  await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at, rec, speaker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec(), keep ? path : null, row.speaker || null);
   return after(c, n, row);
 }
 
