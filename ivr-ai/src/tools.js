@@ -137,7 +137,7 @@ export const CALL_NOTE = [
   'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
   'end_call: ניתוק השיחה. כשהמתקשר מבקש לסיים, לנתק או נפרד, כתוב משפט פרידה קצר והפעל את הכלי.',
   'list_my_files ו-play_file: הקבצים של המתקשר, השאלות שהקליט והמוזיקה שנוצרה לו. כשהוא מבקש לשמוע משהו, מצא אותו ברשימה והפעל play_file. הקובץ יושמע מיד אחרי התשובה שלך, אז כתוב רק משפט קצר כמו "הנה ההקלטה".',
-  'create_music: יצירת קטע מוזיקה לפי בקשה, אפשר גם עם מילים (בשירת גברים בלבד). אם המתקשר רוצה שיר ולא אמר מילים, כתוב לו מילים קצרות בעצמך. היצירה לוקחת בערך דקה, ואחר כך אפשר לשמוע את הקטע עם play_file, גם בשיחה אחרת.',
+  'create_music: יצירת קטע מוזיקה לפי בקשה, אפשר גם עם מילים. השירה בקול גבר, אלא אם המתקשר ביקש במפורש זמרת (singer: female). אם המתקשר רוצה שיר ולא אמר מילים, כתוב לו מילים קצרות בעצמך. היצירה לוקחת בערך דקה, ואחר כך אפשר לשמוע את הקטע עם play_file, גם בשיחה אחרת.',
 ].join('\n');
 
 const CALL_DECLARATIONS = [
@@ -145,7 +145,7 @@ const CALL_DECLARATIONS = [
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_my_files', description: 'הקבצים של המתקשר עצמו: הקלטות השאלות שלו, עם תאריך ונוסח, וקטעי המוזיקה שנוצרו לו. רק מנהל יכול לבקש של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
   { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה: הקלטה או מוזיקה, לפי המזהה מהרשימה.', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
-  { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' } }, required: ['description'] } },
+  { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
 ];
 
 /**
@@ -176,7 +176,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fe
         return listFiles(env, admin && args.phone ? await who(env, args.phone) : phone);
       }
       if (name === 'play_file') { state.play = await filePath(env, { type: args.type, id: args.id, phone, admin }); return { will_play_after_your_answer: true }; }
-      if (name === 'create_music') return startMusic(env, { cfg, key, phone, admin, prompt: args.description, lyrics: args.lyrics, ctx, fetchImpl });
+      if (name === 'create_music') return startMusic(env, { cfg, key, phone, admin, prompt: args.description, lyrics: args.lyrics, singer: args.singer, ctx, fetchImpl });
       if (adm) return adm.run(name, args);
       throw new Error(`אין פעולה בשם ${name}`);
     },

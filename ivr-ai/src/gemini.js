@@ -232,23 +232,26 @@ export async function searchWeb({ key, cfg, query, fetchImpl = fetch, timeoutMs 
 }
 
 /** What is added to every music request: instrumental only, or singing by men only. */
-export function musicRules(cfg, lyrics = '') {
-  if (cfg.musicVocals !== 'male') return 'Instrumental only, no vocals, no singing.';
+export function musicRules(cfg, lyrics = '', singer = 'male') {
+  if (cfg.musicVocals === 'none') return 'Instrumental only, no vocals, no singing.';
+  const female = cfg.musicVocals === 'both' && singer === 'female';
   return [
-    'Vocals: male voices only (adult men singing). No female voices, no women, no children, no female backing vocals or choir.',
+    female
+      ? 'Vocals: a female singer (an adult woman). No male voices, no children.'
+      : 'Vocals: male voices only (adult men singing). No female voices, no women, no children, no female backing vocals or choir.',
     lyrics ? `Lyrics (sing these words): ${lyrics}` : '',
   ].filter(Boolean).join('\n');
 }
 
 /** Music from a Google music model (Lyria). Returns { bytes, mime }. */
-export async function makeMusic({ key, cfg, prompt, lyrics = '', fetchImpl = fetch }) {
+export async function makeMusic({ key, cfg, prompt, lyrics = '', singer = 'male', fetchImpl = fetch }) {
   if (!key) throw new AiError('לא הוגדר מפתח Gemini');
   let res;
   try {
     res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.musicModel) + ':generateContent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: `${prompt}\n\n${musicRules(cfg, lyrics)}` }] }] }),
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: `${prompt}\n\n${musicRules(cfg, lyrics, singer)}` }] }] }),
       signal: AbortSignal.timeout(170000),
     });
   } catch (e) {

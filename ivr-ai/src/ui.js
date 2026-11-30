@@ -670,7 +670,7 @@ async function viewSetup() {
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     sw('keepRecordings', c.keepRecordings, 'לשמור את הקלטות השאלות', 'נשמרות בימות המשיח בתיקייה aiq, ואפשר לשמוע אותן בלשונית שיחות. כבוי: נמחקות מיד אחרי השליחה ל-Gemini') +
     sw('musicEnabled', c.musicEnabled, 'יצירת מוזיקה', 'מתקשר יכול לבקש קטע מוזיקה. נוצר ברקע בערך דקה, ואפשר לשמוע אותו בשיחה') +
-    '<label class="f">שירה במוזיקה<select name="musicVocals"><option value="male"' + (c.musicVocals !== 'none' ? ' selected' : '') + '>עם מילים, בשירת גברים בלבד</option><option value="none"' + (c.musicVocals === 'none' ? ' selected' : '') + '>בלי שירה</option></select></label>' +
+    '<label class="f">שירה במוזיקה<select name="musicVocals">' + [['both', 'קול גבר, וזמרת רק כשמבקשים'], ['male', 'קול גבר בלבד'], ['none', 'בלי שירה']].map(([v, t]) => '<option value="' + v + '"' + (c.musicVocals === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<label class="f">קטעי מוזיקה לטלפון ביום<input name="musicPerDay" type="number" min="0" max="100" value="' + c.musicPerDay + '"></label>' +
     sw('webSearch', c.webSearch, 'חיפוש באינטרנט', 'ה-AI יכול לבדוק באינטרנט (Google Search): מזג אוויר, חדשות, שעות פתיחה. החיפוש עולה בנפרד ב-Gemini מעבר למכסה החינמית') +
     '</div><div class="section-t">' + ic('phone') + ' זיהוי הדיבור</div><div class="grid2">' +

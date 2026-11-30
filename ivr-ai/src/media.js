@@ -37,7 +37,7 @@ export async function filePath(env, { type, id, phone, admin }) {
 }
 
 /** Starts making music for a phone; returns at once (the work continues in the background). */
-export async function startMusic(env, { cfg, key, phone, admin, prompt, lyrics = '', ctx, fetchImpl = fetch }) {
+export async function startMusic(env, { cfg, key, phone, admin, prompt, lyrics = '', singer = 'male', ctx, fetchImpl = fetch }) {
   if (!cfg.musicEnabled) throw new Error('יצירת מוזיקה כבויה');
   const token = await yemotToken(env);
   if (!token) throw new Error('לא הוגדר טוקן של ימות המשיח');
@@ -46,13 +46,14 @@ export async function startMusic(env, { cfg, key, phone, admin, prompt, lyrics =
     if (n >= cfg.musicPerDay) throw new Error(`אפשר ליצור עד ${cfg.musicPerDay} קטעי מוזיקה ביום`);
   }
   const text = String(prompt ?? '').trim().slice(0, 500);
-  const words = cfg.musicVocals === 'male' ? String(lyrics ?? '').trim().slice(0, 1500) : '';
+  const words = cfg.musicVocals !== 'none' ? String(lyrics ?? '').trim().slice(0, 1500) : '';
+  const voice = cfg.musicVocals === 'both' && singer === 'female' ? 'female' : 'male';
   if (!text) throw new Error('לא נאמר איזו מוזיקה ליצור');
-  const res = await run(env, `INSERT INTO ai_media (phone, kind, prompt, status, at) VALUES (?, 'music', ?, 'pending', ?)`, phone, words ? `${text}\nמילים: ${words}` : text, nowSec());
+  const res = await run(env, `INSERT INTO ai_media (phone, kind, prompt, status, at) VALUES (?, 'music', ?, 'pending', ?)`, phone, [text, words && `מילים: ${words}`, voice === 'female' && 'שירה: אישה'].filter(Boolean).join('\n'), nowSec());
   const id = res.meta.last_row_id;
   const job = (async () => {
     try {
-      const { bytes, mime } = await makeMusic({ key, cfg, prompt: text, lyrics: words, fetchImpl });
+      const { bytes, mime } = await makeMusic({ key, cfg, prompt: text, lyrics: words, singer: voice, fetchImpl });
       const path = await upload(token, `${REC_FOLDER}/m_${id}`, bytes, fetchImpl, mime);
       await run(env, `UPDATE ai_media SET status = 'ready', path = ? WHERE id = ?`, path, id);
     } catch (e) {
