@@ -7,7 +7,7 @@
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
 import { ask, speak } from './gemini.js';
-import { ADMIN_NOTE, adminFunctions } from './tools.js';
+import { ADMIN_NOTE, CALL_NOTE, callFunctions } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
@@ -21,6 +21,8 @@ export function tts(text) {
 /** Message parts: text (read by Yemot) or { file } (a recording in the system, played as is). */
 const msg = (lines) => lines.flatMap((l) => (l && typeof l === 'object' && l.file ? [`f-${l.file}`] : tts(l))).join('.');
 const end = (lines) => { const s = msg(lines); return s ? `id_list_message=${s}&` : '&'; };
+/** Says the lines and hangs up. */
+const endCall = (lines) => { const s = msg(lines); return `${s ? `id_list_message=${s}&` : ''}go_to_folder=hangup`; };
 
 /** Speech read: name, re-enter, voice, language, allow keys (no), max digits, record engine, silence, max seconds. */
 /**
@@ -141,32 +143,38 @@ async function onQuestion(c, { n, value }) {
   const record = cfg.listenMode !== 'voice';
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
+  const key = await geminiKey(env);
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
     const r = await ask({
-      key: await geminiKey(env), cfg, question: value, audio, history, fetchImpl: c.fetchImpl, search: cfg.webSearch,
-      instructions: [rules.instructions, rules.admin && ADMIN_NOTE, account].filter(Boolean).join('\n\n'),
-      functions: rules.admin ? adminFunctions(env, c.phone) : null,
+      key, cfg, question: value, audio, history, fetchImpl: c.fetchImpl,
+      instructions: [rules.instructions, CALL_NOTE, rules.admin && ADMIN_NOTE, account].filter(Boolean).join('\n\n'),
+      functions: fns,
     });
     const question = record ? r.question : value;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens: r.tokens, speaker: r.speaker || null } : { status: 'empty', question: '', answer: '', error: null, tokens: r.tokens };
+    const tokens = r.tokens + fns.state.tokens;
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup } : { status: 'empty', question: '', answer: '', error: null, tokens };
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
   }
   const keep = record && cfg.keepRecordings && row.status !== 'empty';
   if (record && token && !keep) await remove(token, path, c.fetchImpl);
-  if (row.status === 'ok' && cfg.voice === 'gemini' && token) {
-    // A Gemini voice: the answer is spoken by a TTS model and uploaded to Yemot; on any failure Yemot reads the text.
-    try {
-      const audio = await speak({ key: await geminiKey(env), cfg, text: row.answer, fetchImpl: c.fetchImpl, timeoutMs: Math.max(3000, cfg.timeoutSec * 1000 - (Date.now() - t0)) });
-      row.audio = await upload(token, answerPath(callId, n), audio, c.fetchImpl);
-    } catch (e) { console.error('[ivr-ai] voice', e?.message || e); }
-  }
   await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at, rec, speaker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec(), keep ? path : null, row.speaker || null);
+  if (row.status === 'ok' && cfg.voice === 'gemini' && token) {
+    // A Gemini voice: the whole reply (the answer and what follows it) is spoken by a TTS model and uploaded to
+    // Yemot. On any failure Yemot reads the text.
+    const t = await tail(c, row);
+    try {
+      const audio = await speak({ key, cfg, text: [row.answer, t.text].filter(Boolean).join(' '), fetchImpl: c.fetchImpl, timeoutMs: Math.max(4000, (cfg.timeoutSec + 10) * 1000 - (Date.now() - t0)) });
+      row.audio = await upload(token, answerPath(callId, n), audio, c.fetchImpl);
+      row.spokenTail = t.text;
+    } catch (e) { console.error('[ivr-ai] voice', e?.message || e); }
+  }
   return after(c, n, row);
 }
 
@@ -220,8 +228,19 @@ async function after(c, n, row) {
     if (errors >= 2) return end([T.errorEnd]);
     return listen(c, [T.error, cfg.nextPrompt], n + 1);
   }
-  const answer = row.audio ? { file: row.audio } : row.answer;
-  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([answer, lastLine(rules.per)]);
-  if ((await callCount(env, callId)) >= rules.perCall) return end([answer, T.callMax]);
-  return listen(c, [answer, cfg.nextPrompt], n + 1);
+  const t = await tail(c, row);
+  // With a Gemini voice the file already says what follows the answer
+  const lines = row.audio ? [{ file: row.audio }, row.spokenTail === t.text ? '' : t.text] : [row.answer, t.text];
+  if (t.kind === 'hangup') return endCall(lines);
+  if (t.kind === 'end') return end(lines);
+  return listen(c, lines, n + 1);
+}
+
+/** What follows an answer: hang up (the AI was asked to), end (a limit was reached), or another question. */
+async function tail(c, row) {
+  const { env, cfg, rules, callId } = c;
+  if (row.hangup) return { kind: 'hangup', text: '' };
+  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return { kind: 'end', text: lastLine(rules.per) };
+  if ((await callCount(env, callId)) >= rules.perCall) return { kind: 'end', text: T.callMax };
+  return { kind: 'listen', text: cfg.nextPrompt };
 }

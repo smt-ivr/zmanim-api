@@ -1,19 +1,54 @@
 // Admin actions by voice: a call from one of the admin phones (settings: adminPhones) gives the AI these
 // functions, so the admin can say "block 0501234567", "give 0501234567 twenty questions a day",
 // "close the line", "how many questions today" … Each action runs here, the same as in the admin page.
-import { geminiKey } from './data.js';
+import { cleanConfig, geminiKey } from './data.js';
+import { searchWeb, VOICES } from './gemini.js';
 import { session, yemotToken } from './yemot.js';
 import { all, first, getConfig, getPhone, normalizePhone, nowSec, rulesFor, run, saveConfig, todayStart, usedQuestions } from './data.js';
+
+// ------------------------------------------------------------------ admin: the line's settings by voice
+const SETTINGS = {
+  enabled: ['enabled', 'BOOLEAN', 'השלוחה פתוחה'],
+  voice: ['voice', 'STRING', 'מי מקריא את התשובה: yemot (ההקראה של ימות המשיח) או gemini (קול טבעי של Gemini)', ['yemot', 'gemini']],
+  tts_voice: ['ttsVoice', 'STRING', 'הקול של Gemini', VOICES],
+  model: ['model', 'STRING', 'מודל Gemini לתשובות, למשל gemini-3.8-flash'],
+  web_search: ['webSearch', 'BOOLEAN', 'חיפוש ברשת פעיל'],
+  keep_recordings: ['keepRecordings', 'BOOLEAN', 'שמירת הקלטות השאלות'],
+  fast: ['noThinking', 'BOOLEAN', 'תשובה מהירה (בלי שלב חשיבה)'],
+  max_chars: ['maxChars', 'INTEGER', 'אורך תשובה מקסימלי בתווים (50 עד 4000)'],
+  listen_mode: ['listenMode', 'STRING', 'record (הקלטה שנשלחת ל-Gemini) או voice (זיהוי דיבור של ימות המשיח, עולה יחידות)', ['record', 'voice']],
+  greeting: ['greeting', 'STRING', 'הפתיח בתחילת השיחה'],
+  next_prompt: ['nextPrompt', 'STRING', 'מה נאמר אחרי כל תשובה'],
+  say_remaining: ['sayRemaining', 'BOOLEAN', 'להשמיע בתחילת השיחה כמה שאלות נותרו'],
+  history: ['history', 'BOOLEAN', 'זיכרון השאלות הקודמות באותה שיחה'],
+};
+
+/** set_settings parameters, from SETTINGS. */
+function SETTINGS_DECL() {
+  return Object.entries(SETTINGS).map(([k, [, type, description, values]]) => [k, { type, description, ...(values ? { enum: values } : {}) }]);
+}
 
 const PER = { type: 'STRING', description: 'day | week | month | ever, או פרק זמן מתגלגל כמו 12h, 3d, 90m' };
 
 export const ADMIN_NOTE = [
-  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, והגדרות כלליות.',
+  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, הגבלות כלליות, וכל הגדרות השלוחה (קול, מודל, חיפוש, פתיח, הנחיות ועוד).',
   'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אפשר לפנות למשתמש גם בשם שלו, ולהוסיף משתמש חדש עם מספר ושם. אם חסר פרט, או שהמספר או השם לא ברורים, שאל במקום לנחש.',
   'אחרי כל פעולה אמור בקצרה מה בוצע בפועל, לפי התוצאה שהכלי החזיר. אם הכלי החזיר שגיאה, אמור זאת.',
 ].join('\n');
 
 export const DECLARATIONS = [
+  { name: 'get_settings', description: 'ההגדרות הנוכחיות של השלוחה: קול, מודל, חיפוש, פתיח, הנחיות ועוד.', parameters: { type: 'OBJECT', properties: {} } },
+  {
+    name: 'set_settings', description: 'שינוי הגדרות השלוחה. רק השדות שנשלחים משתנים. הנחיות ל-AI מתווספות להנחיות הקיימות, או מחליפות אותן כש-instructions_mode הוא replace.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        ...Object.fromEntries(Object.entries(SETTINGS_DECL())),
+        instructions: { type: 'STRING', description: 'הנחיות ל-AI לכל המתקשרים' },
+        instructions_mode: { type: 'STRING', enum: ['append', 'replace'] },
+      },
+    },
+  },
   { name: 'get_stats', description: 'מצב השלוחה: כמה שאלות היום, כמה טלפונים, האם פתוחה, ומה ההגבלות הכלליות.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'get_account', description: 'החשבון: יתרת היחידות במערכת ימות המשיח, וכמה שאלות ו-tokens של Gemini נוצלו היום ובחודש.', parameters: { type: 'OBJECT', properties: {} } },
   {
@@ -95,8 +130,65 @@ async function phoneInfo(env, cfg, phone) {
 }
 
 /** The functions for one call; `by` is the admin's phone (written to the server log). */
+// ------------------------------------------------------------------ every call: web search and hanging up
+export const CALL_NOTE = [
+  'יש לך כלים:',
+  'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
+  'end_call: ניתוק השיחה. כשהמתקשר מבקש לסיים, לנתק או נפרד, כתוב משפט פרידה קצר והפעל את הכלי.',
+].join('\n');
+
+const CALL_DECLARATIONS = [
+  { name: 'web_search', description: 'חיפוש מידע עדכני ברשת (Google). מחזיר את העובדות שנמצאו.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'מה לחפש, כולל מקום ותאריך כשצריך' } }, required: ['query'] } },
+  { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
+];
+
+/**
+ * The functions of one call: web search (when on) and hanging up for everyone, and the admin actions for an
+ * admin phone. `state.hangup` turns true when the AI asked to end the call.
+ */
+export function callFunctions(env, { cfg, key, admin, phone, fetchImpl = fetch }) {
+  const state = { hangup: false, tokens: 0 };
+  const adm = admin ? adminFunctions(env, phone) : null;
+  const declarations = [...CALL_DECLARATIONS.filter((d) => d.name !== 'web_search' || cfg.webSearch), ...(adm ? adm.declarations : [])];
+  return {
+    state,
+    declarations,
+    async run(name, args) {
+      if (name === 'web_search') {
+        if (!cfg.webSearch) throw new Error('החיפוש ברשת כבוי');
+        const r = await searchWeb({ key, cfg, query: String(args.query ?? '').slice(0, 500), fetchImpl });
+        state.tokens += r.tokens;
+        return { found: r.text };
+      }
+      if (name === 'end_call') { state.hangup = true; return { done: true }; }
+      if (adm) return adm.run(name, args);
+      throw new Error(`אין פעולה בשם ${name}`);
+    },
+  };
+}
+
+
 export function adminFunctions(env, by) {
   const run_ = {
+    async get_settings() {
+      const c = await getConfig(env);
+      return { ...Object.fromEntries(Object.entries(SETTINGS).map(([k, [cfgKey]]) => [k, c[cfgKey]])), instructions: c.instructions, admin_phones: c.adminPhones };
+    },
+    async set_settings(a) {
+      const patch = {};
+      for (const [k, [cfgKey]] of Object.entries(SETTINGS)) if (a[k] !== undefined) patch[cfgKey] = a[k];
+      if (typeof a.instructions === 'string' && a.instructions.trim()) {
+        const cur = (await getConfig(env)).instructions;
+        patch.instructions = a.instructions_mode === 'replace' ? a.instructions.trim() : [cur, a.instructions.trim()].filter(Boolean).join('\n');
+      }
+      if (!Object.keys(patch).length) throw new Error('לא נאמר מה לשנות');
+      const before = await getConfig(env);
+      const cleaned = cleanConfig(patch, before);
+      const notChanged = Object.keys(patch).filter((k) => JSON.stringify(cleaned[k]) !== JSON.stringify(patch[k]) && k !== 'instructions');
+      const c = await saveConfig(env, patch);
+      console.log('[ivr-ai] admin by phone', by, 'set_settings', JSON.stringify(a));
+      return { done: true, ...(notChanged.length ? { invalid_values_ignored: notChanged } : {}), now: Object.fromEntries(Object.keys(patch).map((k) => [k, c[k]])) };
+    },
     async get_stats() {
       const cfg = await getConfig(env);
       const t = await first(env, `SELECT COUNT(*) AS n, COUNT(DISTINCT phone) AS phones FROM ai_messages WHERE status = 'ok' AND at >= ?`, todayStart());

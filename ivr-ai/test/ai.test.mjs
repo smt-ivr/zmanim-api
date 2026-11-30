@@ -214,13 +214,14 @@ test('web search is offered; an admin phone gets actions that change the setting
   const base = { key, ApiPhone: '0509990000', ApiCallId: 'adm' };
   assert.doesNotMatch(await call(env, base), /נותרו/); // the admin is not limited
   assert.match(await call(env, { ...base, q1: 'תחסום את 0509999999' }, f), /^read=t-המספר נחסם/);
-  assert.deepEqual(bodies[0].tools.map((t) => Object.keys(t)[0]), ['google_search', 'functionDeclarations']);
+  assert.deepEqual(bodies[0].tools.map((t) => Object.keys(t)[0]), ['functionDeclarations']);
+  assert.ok(bodies[0].tools[0].functionDeclarations.some((d) => d.name === 'web_search') && bodies[0].tools[0].functionDeclarations.some((d) => d.name === 'set_settings'));
   assert.equal(bodies[1].contents.at(-1).parts[0].functionResponse.result ?? bodies[1].contents.at(-1).parts[0].functionResponse.response.result.status, 'blocked');
   assert.match(await call(env, { key, ApiPhone: '0509999999', ApiCallId: 'z' }), /אין הרשאה/);
-  // a regular phone: search only, no actions
+  // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools, [{ google_search: {} }]);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -256,10 +257,37 @@ test('Gemini voice: the answer is spoken, uploaded to Yemot and played as a file
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'תשובה קולית.' }] } }] }));
   };
   const base = { key, ApiPhone: '0508888888', ApiCallId: 'v1' };
-  assert.match(await call(env, { ...base, q1: 'שאלה' }, f), /^read=f-\/aiq\/v1_1_a\.t-לשאלה נוספת/);
+  assert.match(await call(env, { ...base, q1: 'שאלה' }, f), /^read=f-\/aiq\/v1_1_a=q2,/); // the file already says what follows
   ttsFails = true;
   assert.match(await call(env, { ...base, q1: 'שאלה', q2: 'עוד' }, f), /^read=t-תשובה קולית\.t-לשאלה נוספת/);
   assert.ok(seen.some((u) => u.includes('FileAction') && u.includes('v1_1_a.wav'))); // the played answer is deleted
   await handleIvr(new Request('https://x/talk?' + new URLSearchParams({ ...base, q1: 'a', q2: 'b', hangup: 'yes' })), env, { fetchImpl: f });
   assert.ok(seen.some((u) => u.includes('FileAction') && u.includes('v1_2_a.wav')));
+});
+
+test('the AI searches the web through a separate call, and can hang up; the admin changes settings by voice', async () => {
+  const { env, key } = await setup();
+  const searches = [];
+  let step = 0;
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    if (b.tools?.[0]?.google_search) { searches.push(b.contents[0].parts[0].text); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'מחר בירושלים 18 מעלות' }] } }] })); }
+    step++;
+    if (step === 1) return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'web_search', args: { query: 'תחזית ירושלים מחר' } } }] } }] }));
+    if (step === 2) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'מחר יהיו 18 מעלות.' }] } }] }));
+    if (step === 3) return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'end_call', args: {} } }] } }] }));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'להתראות.' }] } }] }));
+  };
+  const base = { key, ApiPhone: '0503434343', ApiCallId: 'w' };
+  assert.match(await call(env, { ...base, q1: 'מה מזג האוויר מחר' }, f), /^read=t-מחר יהיו 18 מעלות/);
+  assert.deepEqual(searches, ['תחזית ירושלים מחר']);
+  assert.equal(await call(env, { ...base, q1: 'x', q2: 'תנתק' }, f), 'id_list_message=t-להתראות&go_to_folder=hangup');
+
+  const a = adminFunctions(env, 'test');
+  const r = await a.run('set_settings', { voice: 'gemini', tts_voice: 'Charon', greeting: 'ברוכים הבאים', instructions: 'דבר בקצרה', web_search: false });
+  assert.equal(r.now.voice, 'gemini'); assert.equal(r.now.ttsVoice, 'Charon'); assert.equal(r.now.webSearch, false);
+  assert.match(r.now.instructions, /עוזר טלפוני[\s\S]*\nדבר בקצרה$/); // added to the existing instructions
+  const g = await a.run('get_settings', {});
+  assert.equal(g.voice, 'gemini');
+  assert.equal(g.web_search, false);
 });

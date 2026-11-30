@@ -6,7 +6,7 @@ import {
 } from './data.js';
 import { AiError, ask, listModels, speak, systemText } from './gemini.js';
 import { checkToken as checkYemot, download, remove, yemotToken, YemotError } from './yemot.js';
-import { ADMIN_NOTE, adminFunctions } from './tools.js';
+import { ADMIN_NOTE, CALL_NOTE, callFunctions } from './tools.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const body = (req) => req.json().catch(() => ({}));
@@ -193,8 +193,10 @@ const ROUTES = [
     const history = (Array.isArray(b.history) ? b.history : []).slice(-10).map((h) => ({ question: String(h.question ?? ''), answer: String(h.answer ?? '') }));
     const t0 = Date.now();
     try {
-      const instructions = rules.admin ? [rules.instructions, ADMIN_NOTE].filter(Boolean).join('\n\n') : rules.instructions;
-      const r = await ask({ key: await geminiKey(env), cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, search: cfg.webSearch, functions: rules.admin ? adminFunctions(env, `test:${phone}`) : null });
+      const instructions = [rules.instructions, CALL_NOTE, rules.admin && ADMIN_NOTE].filter(Boolean).join('\n\n');
+      const key = await geminiKey(env);
+      const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: `test:${phone}`, fetchImpl: ctx.fetchImpl });
+      const r = await ask({ key, cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, functions: fns });
       return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(instructions, cfg), actions: r.actions, allowed: rules.allowed });
     } catch (e) {
       if (e instanceof AiError) throw new HttpError(502, e.message);
