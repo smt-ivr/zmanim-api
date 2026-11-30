@@ -10,6 +10,7 @@ async function setup() {
   const env = { DB: new D1Shim() };
   await init(env);
   await putSetting(env, 'gemini_key', 'test-key-0123456789abcdefghij');
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', greeting: 'שלום. אמרו את שאלתכם לאחר הצליל', nextPrompt: 'לשאלה נוספת אמרו אותה לאחר הצליל' }));
   return { env, key: await getKey(env) };
 }
 
@@ -152,4 +153,36 @@ test('fast mode: a model that refuses the thinking setting is asked again withou
   assert.match(await call(env, { key, ApiPhone: '0506666666', ApiCallId: 't', q1: 'x' }, f), /^read=t-בסדר/);
   assert.deepEqual(bodies[0].generationConfig.thinkingConfig, { thinkingLevel: 'low' });
   assert.equal(bodies.length, 2);
+});
+
+test('record mode: the recording is downloaded from Yemot, sent to Gemini as audio, and deleted', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'record' }));
+  const base = { key, ApiPhone: '0507777777', ApiCallId: 'abc-123' };
+  assert.match(await call(env, base), /^id_list_message=t-אירעה תקלה/); // no Yemot token yet
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  const first = await call(env, base);
+  assert.match(first, /=q1,no,record,\/aiq,abc123_1,no,no,no,1,30$/);
+  const seen = [];
+  let say = { question: 'מה השעה', answer: 'אינני יודע את השעה.' };
+  const f = async (url, opts = {}) => {
+    seen.push(String(url));
+    if (String(url).includes('DownloadFile')) return new Response(new Uint8Array([82, 73, 70, 70, 1, 2, 3]), { headers: { 'Content-Type': 'audio/wav' } });
+    if (String(url).includes('FileAction')) return new Response('{"responseStatus":"OK"}', { headers: { 'Content-Type': 'application/json' } });
+    const b = JSON.parse(opts.body);
+    assert.equal(b.contents.at(-1).parts[0].inlineData.mimeType, 'audio/wav');
+    assert.equal(b.contents.at(-1).parts[0].inlineData.data, 'UklGRgECAw==');
+    assert.equal(b.generationConfig.responseMimeType, 'application/json');
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(say) }] } }] }));
+  };
+  const r = await call(env, { ...base, q1: '/aiq/abc123_1.wav' }, f);
+  assert.match(r, /^read=t-אינני יודע את השעה\..*=q2,no,record,\/aiq,abc123_2,/);
+  assert.ok(seen[0].includes('DownloadFile') && seen[0].includes('path=ivr2%3A%2Faiq%2Fabc123_1.wav'));
+  assert.ok(seen.at(-1).includes('FileAction') && seen.at(-1).includes('action=delete'));
+  const row = await env.DB.prepare(`SELECT question, answer FROM ai_messages WHERE q_name = 'q1'`).first();
+  assert.deepEqual(row, { question: 'מה השעה', answer: 'אינני יודע את השעה.' });
+  // silence: asked once more, then the call ends; nothing is counted
+  say = { question: '', answer: '' };
+  assert.match(await call(env, { ...base, q1: 'x', q2: 'x' }, f), /^read=t-לא שמעתי את השאלה.*=q3,/);
+  assert.match(await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x' }, f), /^id_list_message=t-לא נשמעה שאלה/);
 });
