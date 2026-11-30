@@ -3,13 +3,13 @@
 // "close the line", "how many questions today" … Each action runs here, the same as in the admin page.
 import { geminiKey } from './data.js';
 import { session, yemotToken } from './yemot.js';
-import { first, getConfig, getPhone, normalizePhone, nowSec, rulesFor, run, saveConfig, todayStart, usedQuestions } from './data.js';
+import { all, first, getConfig, getPhone, normalizePhone, nowSec, rulesFor, run, saveConfig, todayStart, usedQuestions } from './data.js';
 
 const PER = { type: 'STRING', description: 'day | week | month | ever, או פרק זמן מתגלגל כמו 12h, 3d, 90m' };
 
 export const ADMIN_NOTE = [
   'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, והגדרות כלליות.',
-  'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אם חסר פרט או שהמספר לא ברור, שאל במקום לנחש.',
+  'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אפשר לפנות למשתמש גם בשם שלו, ולהוסיף משתמש חדש עם מספר ושם. אם חסר פרט, או שהמספר או השם לא ברורים, שאל במקום לנחש.',
   'אחרי כל פעולה אמור בקצרה מה בוצע בפועל, לפי התוצאה שהכלי החזיר. אם הכלי החזיר שגיאה, אמור זאת.',
 ].join('\n');
 
@@ -18,14 +18,14 @@ export const DECLARATIONS = [
   { name: 'get_account', description: 'החשבון: יתרת היחידות במערכת ימות המשיח, וכמה שאלות ו-tokens של Gemini נוצלו היום ובחודש.', parameters: { type: 'OBJECT', properties: {} } },
   {
     name: 'get_phone', description: 'מידע על טלפון: מצב (רגיל, מורשה, חסום), שם, כמה שאלות שאל בתקופה ומה המכסה שלו.',
-    parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'מספר טלפון בספרות' } }, required: ['phone'] },
+    parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'מספר טלפון בספרות, או שם של משתמש שמור' } }, required: ['phone'] },
   },
   {
     name: 'set_phone', description: 'עדכון טלפון: מצב, שם, מכסת שאלות, תקופה, שאלות לשיחה. רק השדות שנשלחים משתנים. ערך -1 מחזיר שדה להגדרה הכללית.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        phone: { type: 'STRING', description: 'מספר טלפון בספרות' },
+        phone: { type: 'STRING', description: 'מספר טלפון בספרות, או שם של משתמש שמור' },
         status: { type: 'STRING', enum: ['default', 'allowed', 'blocked'], description: 'default רגיל, allowed מורשה, blocked חסום' },
         name: { type: 'STRING' },
         max_q: { type: 'INTEGER', description: 'כמה שאלות בתקופה (0 ללא הגבלה, -1 כללי)' },
@@ -36,8 +36,23 @@ export const DECLARATIONS = [
     },
   },
   {
+    name: 'add_user', description: 'הוספת משתמש (או עדכון השם של מספר קיים): מספר טלפון ושם, ואפשר גם מצב ומכסה.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        phone: { type: 'STRING', description: 'מספר טלפון בספרות' },
+        name: { type: 'STRING', description: 'השם של המשתמש' },
+        status: { type: 'STRING', enum: ['default', 'allowed', 'blocked'] },
+        max_q: { type: 'INTEGER', description: 'כמה שאלות בתקופה (0 ללא הגבלה)' },
+        per: PER,
+      },
+      required: ['phone', 'name'],
+    },
+  },
+  { name: 'list_users', description: 'רשימת המשתמשים השמורים: שם, מספר ומצב. אפשר לסנן לפי חלק מהשם.', parameters: { type: 'OBJECT', properties: { search: { type: 'STRING' } } } },
+  {
     name: 'reset_phone_counter', description: 'איפוס מונה השאלות של טלפון: מעכשיו הוא יכול לשאול שוב את כל המכסה.',
-    parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING' } }, required: ['phone'] },
+    parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'מספר טלפון בספרות, או שם של משתמש שמור' } }, required: ['phone'] },
   },
   {
     name: 'set_service', description: 'הגדרות כלליות: פתיחה או סגירה של השלוחה, מי מורשה, ומכסות לכולם. רק השדות שנשלחים משתנים.',
@@ -58,6 +73,19 @@ function phoneArg(raw) {
   const p = normalizePhone(raw);
   if (!p) throw new Error(`מספר טלפון לא תקין: ${raw}`);
   return p;
+}
+
+/** A phone number, or the name of a saved user. Several users with that name -> an error that lists them. */
+async function who(env, raw) {
+  const p = normalizePhone(raw);
+  if (p) return p;
+  const name = String(raw ?? '').trim();
+  if (!name) throw new Error('לא נאמר מספר או שם');
+  let rows = await all(env, `SELECT phone, name FROM ai_phones WHERE name = ?`, name);
+  if (!rows.length) rows = await all(env, `SELECT phone, name FROM ai_phones WHERE name LIKE ? LIMIT 10`, `%${name}%`);
+  if (rows.length === 1) return rows[0].phone;
+  if (!rows.length) throw new Error(`לא נמצא משתמש בשם ${name}. אפשר להוסיף אותו עם מספר הטלפון שלו`);
+  throw new Error(`יש כמה משתמשים מתאימים: ${rows.map((r) => `${r.name} ${r.phone}`).join(', ')}. שאל לאיזה מהם הכוונה`);
 }
 
 async function phoneInfo(env, cfg, phone) {
@@ -86,9 +114,9 @@ export function adminFunctions(env, by) {
       else out.yemot = { error: 'לא הוגדר טוקן של ימות המשיח' };
       return out;
     },
-    async get_phone({ phone }) { return phoneInfo(env, await getConfig(env), phoneArg(phone)); },
+    async get_phone({ phone }) { return phoneInfo(env, await getConfig(env), await who(env, phone)); },
     async set_phone(a) {
-      const phone = phoneArg(a.phone);
+      const phone = await who(env, a.phone);
       const row = (await getPhone(env, phone)) || {};
       const pick = (v, cur) => (v === undefined ? cur ?? null : v === -1 || v === '' ? null : v);
       const status = ['default', 'allowed', 'blocked'].includes(a.status) ? a.status : row.status || 'default';
@@ -103,8 +131,19 @@ export function adminFunctions(env, by) {
       console.log('[ivr-ai] admin by phone', by, 'set_phone', JSON.stringify(a));
       return { done: true, ...(await phoneInfo(env, await getConfig(env), phone)) };
     },
+    async add_user(a) {
+      const phone = phoneArg(a.phone);
+      const name = String(a.name ?? '').trim().slice(0, 80);
+      if (!name) throw new Error('חסר שם');
+      return run_.set_phone({ ...a, phone, name });
+    },
+    async list_users({ search } = {}) {
+      const q = String(search ?? '').trim();
+      const rows = await all(env, `SELECT phone, name, status FROM ai_phones WHERE name != ''${q ? ' AND name LIKE ?' : ''} ORDER BY name LIMIT 50`, ...(q ? [`%${q}%`] : []));
+      return { count: rows.length, users: rows };
+    },
     async reset_phone_counter({ phone }) {
-      const p = phoneArg(phone);
+      const p = await who(env, phone);
       const t = nowSec();
       await run(env, `INSERT INTO ai_phones (phone, reset_at, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET reset_at = excluded.reset_at, updated_at = excluded.updated_at`, p, t, t, t);
       console.log('[ivr-ai] admin by phone', by, 'reset', p);
