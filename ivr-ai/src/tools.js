@@ -5,7 +5,7 @@ import { cleanConfig, geminiKey } from './data.js';
 import { searchWeb, VOICES } from './gemini.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
-import { all, first, getConfig, getPhone, normalizePhone, nowSec, rulesFor, run, saveConfig, todayStart, usedQuestions } from './data.js';
+import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
 
 // ------------------------------------------------------------------ admin: the line's settings by voice
 const SETTINGS = {
@@ -32,7 +32,7 @@ function SETTINGS_DECL() {
 const PER = { type: 'STRING', description: 'day | week | month | ever, או פרק זמן מתגלגל כמו 12h, 3d, 90m' };
 
 export const ADMIN_NOTE = [
-  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, הגבלות כלליות, וכל הגדרות השלוחה (קול, מודל, חיפוש, פתיח, הנחיות ועוד).',
+  'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: קבוצות של טלפונים (יצירה, צירוף, מכסה משותפת), מכסת מוזיקה, מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, הגבלות כלליות, וכל הגדרות השלוחה (קול, מודל, חיפוש, פתיח, הנחיות ועוד).',
   'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אפשר לפנות למשתמש גם בשם שלו, ולהוסיף משתמש חדש עם מספר ושם. אם חסר פרט, או שהמספר או השם לא ברורים, שאל במקום לנחש.',
   'אחרי כל פעולה אמור בקצרה מה בוצע בפועל, לפי התוצאה שהכלי החזיר. אם הכלי החזיר שגיאה, אמור זאת.',
 ].join('\n');
@@ -67,9 +67,33 @@ export const DECLARATIONS = [
         max_q: { type: 'INTEGER', description: 'כמה שאלות בתקופה (0 ללא הגבלה, -1 כללי)' },
         per: PER,
         per_call: { type: 'INTEGER', description: 'כמה שאלות בשיחה (-1 כללי)' },
+        music_per_day: { type: 'INTEGER', description: 'כמה קטעי מוזיקה ביום (0 אסור, -1 כללי)' },
+        group: { type: 'STRING', description: 'שם הקבוצה לצרף אליה, או "ללא" כדי להוציא מקבוצה' },
       },
       required: ['phone'],
     },
+  },
+  { name: 'list_groups', description: 'רשימת הקבוצות: שם, כמה חברים, והגבלות.', parameters: { type: 'OBJECT', properties: {} } },
+  {
+    name: 'set_group', description: 'יצירת קבוצה (אם אין קבוצה בשם הזה) או עדכון שלה. רק השדות שנשלחים משתנים. ערך -1 מחזיר שדה להגדרה הכללית.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING', description: 'שם הקבוצה' },
+        status: { type: 'STRING', enum: ['default', 'allowed', 'blocked'] },
+        max_q: { type: 'INTEGER', description: 'כמה שאלות בתקופה (0 ללא הגבלה, -1 כללי)' },
+        per: PER,
+        per_call: { type: 'INTEGER' },
+        music_per_day: { type: 'INTEGER', description: 'כמה קטעי מוזיקה ביום (0 אסור, -1 כללי)' },
+        shared: { type: 'BOOLEAN', description: 'מכסה משותפת לכל הקבוצה יחד' },
+        instructions: { type: 'STRING', description: 'הנחיות ל-AI לחברי הקבוצה' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'reset_group_counter', description: 'איפוס המונה המשותף של קבוצה.',
+    parameters: { type: 'OBJECT', properties: { name: { type: 'STRING' } }, required: ['name'] },
   },
   {
     name: 'add_user', description: 'הוספת משתמש (או עדכון השם של מספר קיים): מספר טלפון ושם, ואפשר גם מצב ומכסה.',
@@ -111,6 +135,16 @@ function phoneArg(raw) {
   return p;
 }
 
+/** A group by its name (exact, else the only one that contains it). */
+async function groupByName(env, raw) {
+  const name = String(raw ?? '').trim();
+  let rows = await all(env, `SELECT * FROM ai_groups WHERE name = ?`, name);
+  if (!rows.length) rows = await all(env, `SELECT * FROM ai_groups WHERE name LIKE ? LIMIT 10`, `%${name}%`);
+  if (rows.length === 1) return rows[0];
+  if (!rows.length) throw new Error(`לא נמצאה קבוצה בשם ${name}`);
+  throw new Error(`יש כמה קבוצות מתאימות: ${rows.map((r) => r.name).join(', ')}`);
+}
+
 /** A phone number, or the name of a saved user. Several users with that name -> an error that lists them. */
 async function who(env, raw) {
   const p = normalizePhone(raw);
@@ -126,8 +160,12 @@ async function who(env, raw) {
 
 async function phoneInfo(env, cfg, phone) {
   const row = await getPhone(env, phone);
-  const rules = rulesFor(cfg, row);
-  return { phone, name: row?.name || '', status: rules.status, allowed: rules.allowed, used: await usedQuestions(env, phone, rules), limit: rules.maxQ || 'ללא הגבלה', per: rules.per, per_call: rules.perCall };
+  const rules = await rulesOf(env, cfg, phone);
+  return {
+    phone, name: row?.name || '', group: rules.groupName || null, status: rules.status, allowed: rules.allowed,
+    used: await usedQuestions(env, phone, rules), limit: rules.maxQ || 'ללא הגבלה', shared_with_group: rules.sharedQ, per: rules.per, per_call: rules.perCall,
+    music_per_day: rules.musicPerDay < 0 ? 'ללא הגבלה' : rules.musicPerDay,
+  };
 }
 
 /** The functions for one call; `by` is the admin's phone (written to the server log). */
@@ -228,14 +266,18 @@ export function adminFunctions(env, by) {
       const row = (await getPhone(env, phone)) || {};
       const pick = (v, cur) => (v === undefined ? cur ?? null : v === -1 || v === '' ? null : v);
       const status = ['default', 'allowed', 'blocked'].includes(a.status) ? a.status : row.status || 'default';
-      const maxQ = pick(a.max_q, row.max_q), perCall = pick(a.per_call, row.per_call), per = pick(a.per, row.per);
+      const maxQ = pick(a.max_q, row.max_q), perCall = pick(a.per_call, row.per_call), per = pick(a.per, row.per), music = pick(a.music_per_day, row.music_per_day);
+      if (music !== null && !(Number.isInteger(music) && music >= 0 && music <= 1000)) throw new Error('מספר קטעי מוזיקה לא תקין');
+      let groupId = row.group_id ?? null;
+      if (a.group !== undefined) groupId = /^(ללא|אין|none|-1|)$/i.test(String(a.group).trim()) ? null : (await groupByName(env, a.group)).id;
       if (maxQ !== null && !(Number.isInteger(maxQ) && maxQ >= 0 && maxQ <= 99999)) throw new Error('מכסה לא תקינה');
       if (perCall !== null && !(Number.isInteger(perCall) && perCall >= 1 && perCall <= 100)) throw new Error('מספר שאלות לשיחה לא תקין');
       if (per !== null && !(['day', 'week', 'month', 'ever'].includes(per) || /^[1-9]\d{0,3}[mhd]$/.test(per))) throw new Error('תקופה לא תקינה');
       const t = nowSec();
-      await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '', 'add', ?, ?)
-        ON CONFLICT(phone) DO UPDATE SET name = excluded.name, status = excluded.status, max_q = excluded.max_q, per = excluded.per, per_call = excluded.per_call, updated_at = excluded.updated_at`,
-      phone, String(a.name ?? row.name ?? '').slice(0, 80), status, maxQ, per, perCall, t, t);
+      await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, music_per_day, group_id, instructions, instr_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'add', ?, ?)
+        ON CONFLICT(phone) DO UPDATE SET name = excluded.name, status = excluded.status, max_q = excluded.max_q, per = excluded.per, per_call = excluded.per_call,
+          music_per_day = excluded.music_per_day, group_id = excluded.group_id, updated_at = excluded.updated_at`,
+      phone, String(a.name ?? row.name ?? '').slice(0, 80), status, maxQ, per, perCall, music, groupId, t, t);
       console.log('[ivr-ai] admin by phone', by, 'set_phone', JSON.stringify(a));
       return { done: true, ...(await phoneInfo(env, await getConfig(env), phone)) };
     },
@@ -249,6 +291,37 @@ export function adminFunctions(env, by) {
       const q = String(search ?? '').trim();
       const rows = await all(env, `SELECT phone, name, status FROM ai_phones WHERE name != ''${q ? ' AND name LIKE ?' : ''} ORDER BY name LIMIT 50`, ...(q ? [`%${q}%`] : []));
       return { count: rows.length, users: rows };
+    },
+    async list_groups() {
+      const rows = await all(env, `SELECT g.*, (SELECT COUNT(*) FROM ai_phones p WHERE p.group_id = g.id) AS members FROM ai_groups g ORDER BY g.name`);
+      return { groups: rows.map((g) => ({ name: g.name, members: g.members, status: g.status, max_q: g.max_q ?? 'כללי', per: g.per || 'כללי', shared: !!g.shared, music_per_day: g.music_per_day ?? 'כללי' })) };
+    },
+    async set_group(a) {
+      const name = String(a.name ?? '').trim().slice(0, 60);
+      if (!name) throw new Error('חסר שם לקבוצה');
+      let g = await first(env, `SELECT * FROM ai_groups WHERE name = ?`, name);
+      const t = nowSec();
+      if (!g) {
+        const res = await run(env, `INSERT INTO ai_groups (name, created_at, updated_at) VALUES (?, ?, ?)`, name, t, t);
+        g = await getGroup(env, res.meta.last_row_id);
+      }
+      const pick = (v, cur) => (v === undefined ? cur ?? null : v === -1 || v === '' ? null : v);
+      const vals = {
+        status: ['default', 'allowed', 'blocked'].includes(a.status) ? a.status : g.status,
+        max_q: pick(a.max_q, g.max_q), per: pick(a.per, g.per), per_call: pick(a.per_call, g.per_call), music_per_day: pick(a.music_per_day, g.music_per_day),
+        shared: typeof a.shared === 'boolean' ? (a.shared ? 1 : 0) : g.shared,
+        instructions: typeof a.instructions === 'string' ? a.instructions.trim().slice(0, 8000) : g.instructions,
+      };
+      if (vals.per !== null && !(['day', 'week', 'month', 'ever'].includes(vals.per) || /^[1-9]\d{0,3}[mhd]$/.test(vals.per))) throw new Error('תקופה לא תקינה');
+      await run(env, `UPDATE ai_groups SET status = ?, max_q = ?, per = ?, per_call = ?, music_per_day = ?, shared = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+        vals.status, vals.max_q, vals.per, vals.per_call, vals.music_per_day, vals.shared, vals.instructions, t, g.id);
+      console.log('[ivr-ai] admin by phone', by, 'set_group', JSON.stringify(a));
+      return { done: true, name, ...vals, shared: !!vals.shared };
+    },
+    async reset_group_counter({ name }) {
+      const g = await groupByName(env, name);
+      await run(env, `UPDATE ai_groups SET reset_at = ? WHERE id = ?`, nowSec(), g.id);
+      return { done: true, group: g.name };
     },
     async reset_phone_counter({ phone }) {
       const p = await who(env, phone);

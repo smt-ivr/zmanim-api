@@ -20,6 +20,23 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // Groups of phones: settings for all their members (a member's own setting wins), and optionally one
+  // shared limit for the whole group.
+  `CREATE TABLE IF NOT EXISTS ai_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'default',   -- default | allowed | blocked (a member's own status wins)
+    max_q INTEGER,
+    per TEXT,
+    per_call INTEGER,
+    music_per_day INTEGER,
+    shared INTEGER NOT NULL DEFAULT 0,        -- 1 = the questions and music of all members count together
+    instructions TEXT NOT NULL DEFAULT '',
+    instr_mode TEXT NOT NULL DEFAULT 'add',
+    reset_at INTEGER NOT NULL DEFAULT 0,      -- the shared counter's last reset
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   // Every question and answer (also the history the AI sees within a call).
   `CREATE TABLE IF NOT EXISTS ai_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,7 +81,10 @@ export function init(env) {
   if (!ready.has(d)) {
     ready.set(d, d.batch(SCHEMA.map((sql) => d.prepare(sql)))
       // columns added after the first version (each fails harmlessly when it is already there)
-      .then(() => Promise.all(['rec TEXT', 'speaker TEXT'].map((col) => d.prepare(`ALTER TABLE ai_messages ADD COLUMN ${col}`).run().catch(() => {}))))
+      .then(() => Promise.all([
+        'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER',
+      ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
   return ready.get(d);
@@ -206,22 +226,50 @@ export async function saveConfig(env, c) {
 export const getPhone = (env, phone) => first(env, `SELECT * FROM ai_phones WHERE phone = ?`, phone);
 
 /** The rules that apply to a phone: the general settings, with what was set for this phone. */
-export function rulesFor(cfg, row, phone = row?.phone) {
+/**
+ * The rules that apply to a phone: its own settings, else its group's, else the general settings.
+ * With a shared group limit (and no limit of the phone's own) the whole group is counted together.
+ */
+export function rulesFor(cfg, row, phone = row?.phone, group = null) {
   const r = row || {};
+  const g = group || {};
   const admin = !!phone && cfg.adminPhones.includes(phone);
-  const allowed = r.status === 'blocked' ? false : cfg.access === 'all' ? true : r.status === 'allowed';
-  const own = String(r.instructions || '').trim();
+  const status = r.status && r.status !== 'default' ? r.status : g.status || 'default';
+  const allowed = status === 'blocked' ? false : cfg.access === 'all' ? true : status === 'allowed';
+  const layer = (base, text, mode) => {
+    const t = String(text || '').trim();
+    return mode === 'replace' && t ? t : [base, t].filter(Boolean).join('\n\n');
+  };
+  const sharedQ = !!g.shared && r.max_q == null && !admin;
   return {
-    status: r.status || 'default',
+    status,
+    ownStatus: r.status || 'default',
     admin,
     allowed: admin || allowed,
-    maxQ: admin ? 0 : r.max_q ?? cfg.maxQ,
-    per: r.per && perOk(r.per) ? r.per : cfg.per,
-    perCall: admin ? 100 : r.per_call ?? cfg.perCall,
-    resetAt: r.reset_at || 0,
-    instructions: r.instr_mode === 'replace' && own ? own : [cfg.instructions, own].filter(Boolean).join('\n\n'),
+    groupId: g.id || null,
+    groupName: g.name || '',
+    maxQ: admin ? 0 : r.max_q ?? g.max_q ?? cfg.maxQ,
+    per: [r.per, g.per].find((p) => p && perOk(p)) || cfg.per,
+    perCall: admin ? 100 : r.per_call ?? g.per_call ?? cfg.perCall,
+    musicPerDay: admin ? -1 : r.music_per_day ?? g.music_per_day ?? cfg.musicPerDay, // -1 = no limit
+    sharedQ,
+    sharedMusic: !!g.shared && r.music_per_day == null && !admin,
+    resetAt: (sharedQ ? g.reset_at : r.reset_at) || 0,
+    instructions: layer(layer(cfg.instructions, g.instructions, g.instr_mode), r.instructions, r.instr_mode),
   };
 }
+
+export const getGroup = (env, id) => (id ? first(env, `SELECT * FROM ai_groups WHERE id = ?`, Number(id)) : null);
+
+/** The rules of a phone, with its row and group loaded. */
+export async function rulesOf(env, cfg, phone) {
+  const row = phone ? await getPhone(env, phone) : null;
+  return rulesFor(cfg, row, phone, row?.group_id ? await getGroup(env, row.group_id) : null);
+}
+
+/** The phones a count covers: the whole group when shared, else the phone itself. SQL + params. */
+export const whoCounts = (phone, rules, shared) =>
+  (shared && rules.groupId ? ['phone IN (SELECT phone FROM ai_phones WHERE group_id = ?)', [rules.groupId]] : ['phone = ?', [phone]]);
 
 // ------------------------------------------------------------------ the time window of the limit (Israel time)
 export function parsePer(raw) {
@@ -275,7 +323,8 @@ export function speakPer(perRaw) {
 
 /** Questions answered for a phone in its current window (after its last counter reset). */
 export async function usedQuestions(env, phone, rules, nowMs = Date.now()) {
-  const r = await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE phone = ? AND status = 'ok' AND at >= ? AND at > ?`,
-    phone, windowStart(rules.per, nowMs), rules.resetAt || -1);
+  const [where, params] = whoCounts(phone, rules, rules.sharedQ);
+  const r = await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE ${where} AND status = 'ok' AND at >= ? AND at > ?`,
+    ...params, windowStart(rules.per, nowMs), rules.resetAt || -1);
   return r.n;
 }
