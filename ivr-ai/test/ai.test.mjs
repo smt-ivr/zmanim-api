@@ -222,7 +222,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call', 'new_conversation', 'list_my_files', 'play_file', 'create_music']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_my_files', 'play_file', 'create_music']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -537,4 +537,20 @@ test('a slow answer model: after backupAfterSec a backup model is asked too, and
   // the backup fails: the answer model's reply is still used
   const f3 = (url) => (/fast-model/.test(url) ? Promise.resolve(new Response('{}', { status: 500 })) : reply('איטי', 150));
   assert.equal((await ask({ key: 'k', cfg, instructions: '', question: 'שאלה', fetchImpl: f3 })).text, 'איטי');
+});
+
+test('reading a public web page: a separate call with the URL context tool; no logins or private addresses', async () => {
+  const { cleanUrl, readUrl } = await import('../src/gemini.js');
+  assert.equal(cleanUrl('ynet.co.il'), 'https://ynet.co.il/');
+  assert.equal(cleanUrl('https://www.example.com/news?a=1'), 'https://www.example.com/news?a=1');
+  assert.equal(cleanUrl('http://localhost:8787'), null);
+  assert.equal(cleanUrl('http://10.0.0.1/'), null);
+  assert.equal(cleanUrl('https://user:pass@example.com'), null);
+  const sent = [];
+  const f = async (url, opts) => { sent.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'הכותרת הראשית: חדשות' }] } }] })); };
+  const r = await readUrl({ key: 'k', cfg: { model: 'm', searchModel: 'lite' }, url: 'ynet.co.il', request: 'הכותרות', fetchImpl: f });
+  assert.equal(r.text, 'הכותרת הראשית: חדשות');
+  assert.deepEqual(sent[0].tools, [{ url_context: {} }]);
+  assert.match(sent[0].contents[0].parts[0].text, /https:\/\/ynet\.co\.il\//);
+  await assert.rejects(() => readUrl({ key: 'k', cfg: { model: 'm' }, url: '127.0.0.1', fetchImpl: f }), /לא תקינה/);
 });

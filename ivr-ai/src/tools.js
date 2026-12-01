@@ -2,7 +2,7 @@
 // functions, so the admin can say "block 0501234567", "give 0501234567 twenty questions a day",
 // "close the line", "how many questions today" … Each action runs here, the same as in the admin page.
 import { cleanConfig, geminiKey } from './data.js';
-import { searchWeb, VOICES } from './gemini.js';
+import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
 import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
@@ -176,6 +176,7 @@ async function phoneInfo(env, cfg, phone) {
 // ------------------------------------------------------------------ every call: web search and hanging up
 export const CALL_NOTE = [
   'יש לך כלים:',
+  'read_url: קריאת דף אינטרנט ציבורי בכתובת שהמתקשר אמר (למשל "תיכנס ל-ynet ותגיד מה הכותרות"). כתובת שנאמרה במילים המר לכתובת רגילה. אין כניסה לאתרים עם שם משתמש וסיסמה: אם מבקשים, אמור שזה לא אפשרי, ושאסור לומר סיסמאות בטלפון.',
   'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
   'end_call: ניתוק השיחה. כשהמתקשר מבקש לסיים, לנתק או נפרד, כתוב משפט פרידה קצר והפעל את הכלי.',
   'new_conversation: התחלת שיחה חדשה מההתחלה (בלי הזיכרון של השיחה הזו). כשהמתקשר מבקש להתחיל מחדש, שיחה חדשה או נושא חדש, אמור משפט קצר והפעל את הכלי.',
@@ -184,6 +185,7 @@ export const CALL_NOTE = [
 ].join('\n');
 
 const CALL_DECLARATIONS = [
+  { name: 'read_url', description: 'קריאת דף אינטרנט ציבורי (בלי כניסה עם סיסמה) וסיכום מה כתוב בו לפי הבקשה.', parameters: { type: 'OBJECT', properties: { url: { type: 'STRING', description: 'כתובת האתר, למשל ynet.co.il או כתובת מלאה' }, request: { type: 'STRING', description: 'מה לחפש או לסכם בדף' } }, required: ['url'] } },
   { name: 'web_search', description: 'חיפוש מידע עדכני ברשת (Google). מחזיר את העובדות שנמצאו.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'מה לחפש, כולל מקום ותאריך כשצריך' } }, required: ['query'] } },
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'new_conversation', description: 'התחלת שיחה חדשה מההתחלה אחרי התשובה הנוכחית.', parameters: { type: 'OBJECT', properties: {} } },
@@ -199,7 +201,7 @@ const CALL_DECLARATIONS = [
 export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fetch }) {
   const state = { hangup: false, newConversation: false, tokens: 0, play: null };
   const adm = admin ? adminFunctions(env, phone) : null;
-  const declarations = [...CALL_DECLARATIONS.filter((d) => (d.name !== 'web_search' || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
+  const declarations = [...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
   return {
     state,
     declarations,
@@ -209,6 +211,12 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fe
         const r = await searchWeb({ key, cfg, query: String(args.query ?? '').slice(0, 500), fetchImpl, timeoutMs: Math.min(15000, Math.max(5000, cfg.timeoutSec * 1000 - 8000)) });
         state.tokens += r.tokens;
         return { found: r.text };
+      }
+      if (name === 'read_url') {
+        if (!cfg.webSearch) throw new Error('הגלישה ברשת כבויה');
+        const r = await readUrl({ key, cfg, url: args.url, request: args.request, fetchImpl, timeoutMs: Math.min(15000, Math.max(5000, cfg.timeoutSec * 1000 - 8000)) });
+        state.tokens += r.tokens;
+        return { url: r.url, page_says: r.text };
       }
       if (name === 'end_call') { state.hangup = true; return { done: true }; }
       if (name === 'new_conversation') { state.newConversation = true; return { done: true }; }
