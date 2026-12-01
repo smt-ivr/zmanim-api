@@ -312,14 +312,22 @@ test('the caller hears an earlier recording of theirs, and gets music made in th
     return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [next] } }] }));
   };
   const base = { key, ApiPhone: '0505656565', ApiCallId: 'p' };
+  // a regular caller hears no recordings, not even their own
+  script = [{ functionCall: { name: 'list_my_files', args: {} } }, { functionCall: { name: 'play_file', args: { type: 'recording', id: mine } } }, { text: 'אין אפשרות.' }];
+  assert.match(await call(env, { ...base, q1: 'תשמיע לי מה ששאלתי' }, f), /^read=t-אין אפשרות/);
+  assert.deepEqual(replies[0].recordings, []);
+  assert.match(replies[1].error, /רק מטלפון של מנהל/);
+  // the admin can
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', adminPhones: ['0505656565'] }));
+  replies.length = 0;
   script = [{ functionCall: { name: 'list_my_files', args: {} } }, { functionCall: { name: 'play_file', args: { type: 'recording', id: mine } } }, { text: 'הנה ההקלטה.' }];
-  assert.match(await call(env, { ...base, q1: 'תשמיע לי מה ששאלתי' }, f), /^read=t-הנה ההקלטה\.f-\/aiq\/old_1\.t-לשאלה נוספת/);
+  assert.match(await call(env, { ...base, ApiCallId: 'p0', q1: 'תשמיע לי מה ששאלתי' }, f), /^read=t-הנה ההקלטה\.f-\/aiq\/old_1\.t-לשאלה נוספת/);
   assert.equal(replies[0].recordings[0].question, 'שאלה ישנה');
-  assert.equal(replies[0].recordings.length, 1); // only their own
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice' }));
   // someone else's recording is refused
   script = [{ functionCall: { name: 'play_file', args: { type: 'recording', id: other } } }, { text: 'לא מצאתי.' }];
   assert.match(await call(env, { ...base, q1: 'x', q2: 'תשמיע את של השני' }, f), /^read=t-לא מצאתי/);
-  assert.match(replies.at(-1).error, /לא נמצאה/);
+  assert.match(replies.at(-1).error, /אין הרשאה/);
   // music: made in the background, then played
   const waits = [];
   script = [{ functionCall: { name: 'create_music', args: { description: 'calm piano' } } }, { text: 'המוזיקה בהכנה.' }];
@@ -363,7 +371,7 @@ test('a regular caller cannot list or play someone else\'s files; an admin can',
   const user = callFunctions(env, { cfg, admin: false, phone: '0502222000' });
   await assert.rejects(() => user.run('list_my_files', { phone: '0501111000' }), /אין הרשאה/);
   assert.deepEqual((await user.run('list_my_files', {})).recordings, []);
-  await assert.rejects(() => user.run('play_file', { type: 'recording', id }), /לא נמצאה/);
+  await assert.rejects(() => user.run('play_file', { type: 'recording', id }), /רק מטלפון של מנהל/);
   await assert.rejects(() => user.run('set_phone', { phone: '0501111000', status: 'blocked' }), /אין פעולה/);
   await assert.rejects(() => user.run('set_settings', { enabled: false }), /אין פעולה/);
   assert.ok(!user.declarations.some((d) => ['set_phone', 'set_settings', 'set_service', 'get_account'].includes(d.name)));

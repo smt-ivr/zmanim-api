@@ -9,14 +9,16 @@ import { REC_FOLDER, upload, yemotToken } from './yemot.js';
 const playPath = (p) => String(p).replace(/\.wav$/i, '');
 
 /** Recent files of a phone: recordings and music. */
-export async function listFiles(env, phone) {
+/** A phone's files: music, and for an admin also the recorded questions (regular callers hear only music). */
+export async function listFiles(env, phone, { recordings = false } = {}) {
   const [recs, media] = await Promise.all([
-    all(env, `SELECT id, at, question FROM ai_messages WHERE phone = ? AND rec IS NOT NULL ORDER BY id DESC LIMIT 15`, phone),
+    recordings ? all(env, `SELECT id, at, question FROM ai_messages WHERE phone = ? AND rec IS NOT NULL ORDER BY id DESC LIMIT 15`, phone) : [],
     all(env, `SELECT id, at, prompt, status, error FROM ai_media WHERE phone = ? ORDER BY id DESC LIMIT 10`, phone),
   ]);
   const when = (s) => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(s * 1000));
   return {
     owner: phone, // whose files these are
+    ...(recordings ? {} : { note: 'מתקשר רגיל שומע רק מוזיקה, לא הקלטות' }),
     recordings: recs.map((r) => ({ type: 'recording', id: r.id, when: when(r.at), question: r.question })),
     music: media.map((m) => ({ type: 'music', id: m.id, when: when(m.at), prompt: m.prompt, status: { pending: 'בהכנה', ready: 'מוכן', error: `נכשל: ${m.error || ''}` }[m.status] || m.status })),
   };
@@ -24,6 +26,7 @@ export async function listFiles(env, phone) {
 
 /** The path to play a file, if it belongs to the phone (any phone for an admin). */
 export async function filePath(env, { type, id, phone, admin }) {
+  if (type !== 'music' && !admin) throw new Error('אין הרשאה: הקלטות אפשר לשמוע רק מטלפון של מנהל. מתקשר רגיל יכול לשמוע רק את המוזיקה שלו');
   if (type === 'music') {
     const m = await first(env, `SELECT * FROM ai_media WHERE id = ?`, Number(id));
     if (!m || (!admin && m.phone !== phone)) throw new Error('הקובץ לא נמצא');
