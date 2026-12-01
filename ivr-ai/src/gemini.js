@@ -5,9 +5,23 @@ const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
 export class AiError extends Error {}
 
 /** The full system instruction sent to the model. */
-export function systemText(instructions, cfg) {
+/** The date and time now in Israel, in words: the AI has no clock of its own. */
+export function nowText(ms = Date.now()) {
+  const d = new Date(ms);
+  const tz = 'Asia/Jerusalem';
+  const date = new Intl.DateTimeFormat('he-IL', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(d);
+  const time = new Intl.DateTimeFormat('he-IL', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+  let hebrew = '';
+  try { hebrew = new Intl.DateTimeFormat('he-IL-u-ca-hebrew', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' }).format(d); } catch { /* no Hebrew calendar */ }
+  const h = Number(time.slice(0, 2));
+  const part = h < 5 ? 'לילה' : h < 12 ? 'בוקר' : h < 14 ? 'צהריים' : h < 18 ? 'אחר הצהריים' : h < 22 ? 'ערב' : 'לילה';
+  return `עכשיו ${date}, השעה ${time} בשעון ישראל (${part})${hebrew ? `. התאריך העברי: ${hebrew} (התאריך העברי מתחלף בשקיעה, וזה התאריך לפי השעון)` : ''}. השתמש בזה כשנשאלים על השעה, היום או התאריך, ולברכה המתאימה לשעה.`;
+}
+
+export function systemText(instructions, cfg, ms = Date.now()) {
   const words = Math.max(20, Math.round(cfg.maxChars / 6));
   return [
+    nowText(ms),
     'התשובה שלך תוקרא למתקשר בטלפון בהקראה ממוחשבת.',
     'כתוב טקסט רגיל בלבד: בלי סימני עיצוב, בלי כוכביות, בלי רשימות ממוספרות, בלי טבלאות, בלי אימוג\'י ובלי קישורים.',
     `ענה בקצרה ולעניין, עד כ-${words} מילים, במשפטים שלמים.`,

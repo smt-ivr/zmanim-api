@@ -203,18 +203,26 @@ async function onQuestion(c, { n, value }) {
 
 /** What the AI knows about the caller's own account, so it can answer "how many questions do I have left?". */
 async function callerInfo(c) {
-  const { env, rules, phone, callId } = c;
+  const { env, rules, phone } = c;
   const row = await getPhone(env, phone);
   const inCall = await callCount(env, c);
   const used = await usedQuestions(env, phone, rules, c.nowMs);
   const per = speakPer(rules.per) || 'בסך הכל';
+  // what is left after the current question, said plainly (a "4 of 5" was read by the model as "the last one")
+  const leftInPeriod = rules.maxQ > 0 ? Math.max(0, rules.maxQ - used - 1) : Infinity;
+  const leftInCall = Math.max(0, rules.perCall - inCall - 1);
+  let next;
+  if (leftInPeriod === 0) next = `זו השאלה האחרונה שלו ${per}. אחרי התשובה השיחה תסתיים. סיים את התשובה בברכה קצרה, ואל תציע לשאול עוד.`;
+  else if (leftInCall === 0) next = 'זו השאלה האחרונה בשיחה הזו. אחרי התשובה תתחיל אוטומטית שיחה חדשה, ואפשר יהיה להמשיך לשאול בה. אל תאמר שהשיחה מסתיימת.';
+  else next = `זו לא השאלה האחרונה: אחרי התשובה הוא יכול לשאול עוד ${Math.min(leftInCall, leftInPeriod)} שאלות בשיחה הזו. אל תאמר שזו השאלה האחרונה, ואל תזכיר את מספר השאלות אלא אם הוא שואל.`;
   const lines = [
     'פרטי החשבון של המתקשר (אמת, לשימושך כשהוא שואל על החשבון שלו):',
     `מספר הטלפון: ${phone}${row?.name ? `, שם: ${row.name}` : ''}${rules.groupName ? `, בקבוצה: ${rules.groupName}` : ''}${rules.admin ? ', מנהל השלוחה' : ''}`,
     rules.maxQ > 0
-      ? `מכסה: ${rules.maxQ} שאלות ${per}${rules.sharedQ ? ' לכל הקבוצה יחד' : ''}. כבר ${rules.sharedQ ? 'נשאלו בקבוצה' : 'שאל'} ${used}, והשאלה הנוכחית היא שאלה מספר ${used + 1}. אחריה יישארו לו ${Math.max(0, rules.maxQ - used - 1)}.`
-      : `אין לו הגבלת שאלות. שאל ${used} שאלות ${per}.`,
-    `בשיחה הזו: זו שאלה מספר ${inCall + 1} מתוך ${rules.perCall} המותרות בשיחה אחת.`,
+      ? `מכסה: ${rules.maxQ} שאלות ${per}${rules.sharedQ ? ' לכל הקבוצה יחד' : ''}. ${rules.sharedQ ? 'הקבוצה שאלה' : 'הוא שאל'} כבר ${used} לפני השאלה הנוכחית, ואחריה יישארו ${leftInPeriod}.`
+      : `אין לו הגבלת שאלות ${per}.`,
+    `בשיחה אחת מותרות ${rules.perCall} שאלות. בשיחה הנוכחית נשאלו לפני השאלה הזו ${inCall}.`,
+    next,
   ];
   return lines.join('\n');
 }
