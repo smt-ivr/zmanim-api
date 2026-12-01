@@ -7,7 +7,7 @@
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
 import { ask, speak } from './gemini.js';
-import { ADMIN_NOTE, CALL_NOTE, callFunctions } from './tools.js';
+import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
@@ -47,7 +47,8 @@ const T = {
   bye: 'לא נשמעה שאלה. להתראות',
   error: 'אירעה תקלה בקבלת התשובה',
   errorEnd: 'אירעה תקלה. נסו שוב מאוחר יותר',
-  callMax: 'הגעתם למספר השאלות המרבי לשיחה אחת. להתראות',
+  callMax: 'הגעתם למספר השאלות המרבי לשיחה אחת',
+  newConversation: 'מתחילים שיחה חדשה',
 };
 
 const limitLine = (per) => `ניצלתם את מכסת השאלות ${speakPer(per)}`.trim();
@@ -92,19 +93,25 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } 
     const p = await readParams(request);
     if (p.hangup === 'yes') { await hangup(env, p, fetchImpl); return reply(''); }
     await init(env);
-    if (!p.key || p.key !== (await getKey(env))) return reply(end([T.blockedKey]));
+    if (!p.key || p.key !== (await getKey(env))) return reply(endCall([T.blockedKey]));
     const cfg = await getConfig(env);
-    if (!cfg.enabled) return reply(end([T.closed]));
+    if (!cfg.enabled) return reply(endCall([T.closed]));
     const phone = normalizePhone(p.ApiPhone);
-    if (!phone) return reply(end([T.noPhone]));
+    if (!phone) return reply(endCall([T.noPhone]));
     const rules = await rulesOf(env, cfg, phone);
-    if (!rules.allowed) return reply(end([T.denied]));
+    if (!rules.allowed) return reply(endCall([T.denied]));
     const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
+    c.conv = await getCall(env, c.callId);
     const q = lastQuestion(p);
-    return reply(q ? await onQuestion(c, q) : await start(c));
+    if (c.conv.restart) {
+      // Yemot entered the extension again after "a new conversation": start it (values from before are ignored)
+      await run(env, `UPDATE ai_calls SET restart = 0 WHERE call_id = ?`, c.callId);
+      return reply(await start(c));
+    }
+    return reply(q && q.n > c.conv.base ? await onQuestion(c, q) : await start(c));
   } catch (err) {
     console.error('[ivr-ai]', err?.stack || err);
-    return reply(end([T.errorEnd]));
+    return reply(endCall([T.errorEnd]));
   }
 }
 
@@ -112,7 +119,7 @@ async function start(c) {
   const { cfg, rules } = c;
   if (cfg.listenMode !== 'voice' && !(await yemotToken(c.env))) {
     console.error('[ivr-ai] record mode needs a Yemot token (admin page)');
-    return end([T.errorEnd]);
+    return endCall([T.errorEnd]);
   }
   const lines = [cfg.greeting];
   if (rules.maxQ > 0) {
@@ -120,10 +127,25 @@ async function start(c) {
     if (used >= rules.maxQ) return endCall([limitLine(rules.per)]);
     if (cfg.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
   }
-  return listen(c, lines, 1);
+  return listen(c, lines, c.conv.base + 1);
 }
 
-const callCount = async (env, callId) => (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'ok'`, callId)).n;
+/** The call's conversation state (a fresh call: from the start). */
+async function getCall(env, callId) {
+  return (await first(env, `SELECT * FROM ai_calls WHERE call_id = ?`, callId)) || { from_id: 0, base: 0, restart: 0 };
+}
+
+/** Answered questions in the current conversation of the call. */
+const callCount = async (env, c) =>
+  (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'ok' AND id > ?`, c.callId, c.conv.from_id)).n;
+
+/** Ends this conversation and starts a new one: "&" makes Yemot enter the extension again, in the same call. */
+async function newConversation(c, n, lines) {
+  const last = (await first(c.env, `SELECT COALESCE(MAX(id), 0) AS id FROM ai_messages WHERE call_id = ?`, c.callId)).id;
+  await run(c.env, `INSERT INTO ai_calls (call_id, from_id, base, restart, at) VALUES (?, ?, ?, 1, ?)
+    ON CONFLICT(call_id) DO UPDATE SET from_id = excluded.from_id, base = excluded.base, restart = 1, at = excluded.at`, c.callId, last, n, nowSec());
+  return end(lines);
+}
 
 async function onQuestion(c, { n, value }) {
   const { env, cfg, rules, callId } = c;
@@ -132,12 +154,12 @@ async function onQuestion(c, { n, value }) {
   if (saved) return after(c, n, saved); // Yemot repeated the request
 
   if (isEmpty(value)) return notHeard(c, n);
-  if ((await callCount(env, callId)) >= rules.perCall) return endCall([T.callMax]);
+  if ((await callCount(env, c)) >= rules.perCall) return newConversation(c, n, [T.callMax, T.newConversation]);
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return endCall([limitLine(rules.per)]);
 
   const account = await callerInfo(c);
   const history = cfg.history
-    ? await all(env, `SELECT question, answer FROM ai_messages WHERE call_id = ? AND status = 'ok' ORDER BY id`, callId)
+    ? await all(env, `SELECT question, answer FROM ai_messages WHERE call_id = ? AND status = 'ok' AND id > ? ORDER BY id`, callId, c.conv.from_id)
     : [];
   const t0 = Date.now();
   const record = cfg.listenMode !== 'voice';
@@ -151,12 +173,12 @@ async function onQuestion(c, { n, value }) {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
     const r = await ask({
       key, cfg, question: value, audio, history, fetchImpl: c.fetchImpl,
-      instructions: [rules.instructions, CALL_NOTE, rules.admin && ADMIN_NOTE, account].filter(Boolean).join('\n\n'),
+      instructions: [rules.instructions, CALL_NOTE, rules.admin ? ADMIN_NOTE : userNote(cfg), account].filter(Boolean).join('\n\n'),
       functions: fns,
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
@@ -183,7 +205,7 @@ async function onQuestion(c, { n, value }) {
 async function callerInfo(c) {
   const { env, rules, phone, callId } = c;
   const row = await getPhone(env, phone);
-  const inCall = await callCount(env, callId);
+  const inCall = await callCount(env, c);
   const used = await usedQuestions(env, phone, rules, c.nowMs);
   const per = speakPer(rules.per) || 'בסך הכל';
   const lines = [
@@ -216,7 +238,7 @@ async function hangup(env, p, fetchImpl) {
 async function notHeard(c, n) {
   const prev = n > 1 && (isEmpty(String(c.p[`q${n - 1}`] ?? '').trim()) ||
     (await first(c.env, `SELECT 1 AS x FROM ai_messages WHERE call_id = ? AND q_name = ? AND status = 'empty'`, c.callId, `q${n - 1}`)));
-  if (prev) return end([T.bye]);
+  if (prev) return endCall([T.bye]);
   return listen(c, [T.notHeard, n > 1 ? c.cfg.nextPrompt : c.cfg.greeting], n + 1);
 }
 
@@ -226,13 +248,14 @@ async function after(c, n, row) {
   if (row.status === 'empty') return notHeard(c, n);
   if (row.status !== 'ok') {
     const errors = (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'error'`, callId)).n;
-    if (errors >= 2) return end([T.errorEnd]);
+    if (errors >= 2) return endCall([T.errorEnd]);
     return listen(c, [T.error, cfg.nextPrompt], n + 1);
   }
   const t = await tail(c, row);
   // With a Gemini voice the file already says what follows the answer
   const lines = [row.audio ? { file: row.audio } : row.answer, row.play ? { file: row.play } : '', row.audio && row.spokenTail === t.text ? '' : t.text];
   if (t.kind === 'hangup' || t.kind === 'end') return endCall(lines); // asked to, or a limit was reached: hang up
+  if (t.kind === 'restart') return newConversation(c, n, lines);
   return listen(c, lines, n + 1);
 }
 
@@ -240,7 +263,8 @@ async function after(c, n, row) {
 async function tail(c, row) {
   const { env, cfg, rules, callId } = c;
   if (row.hangup) return { kind: 'hangup', text: '' };
+  if (row.newConversation) return { kind: 'restart', text: T.newConversation };
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return { kind: 'end', text: lastLine(rules.per) };
-  if ((await callCount(env, callId)) >= rules.perCall) return { kind: 'end', text: T.callMax };
+  if ((await callCount(env, c)) >= rules.perCall) return { kind: 'restart', text: `${T.callMax}. ${T.newConversation}` }; // the period's limit still allows: a new conversation
   return { kind: 'listen', text: cfg.nextPrompt };
 }

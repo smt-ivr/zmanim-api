@@ -221,7 +221,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call', 'list_my_files', 'play_file', 'create_music']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['web_search', 'end_call', 'new_conversation', 'list_my_files', 'play_file', 'create_music']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -442,4 +442,44 @@ test('groups by voice: create a group, put a user in it by name, reset its count
   assert.equal((await a.run('list_groups', {})).groups[0].members, 1);
   assert.equal((await a.run('reset_group_counter', { name: 'כית' })).group, 'כיתה');
   assert.equal((await a.run('set_phone', { phone: 'שרה', group: 'ללא' })).group, null);
+});
+
+test('a new conversation: on request, and when the call limit is reached; the line starts again with "&"', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'config', { perCall: 2, maxQ: 0, adminName: 'המנהל הראשי' }, token);
+  const bodies = [];
+  let next = null;
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    if (next) { const r = next; next = null; return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [r] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'תשובה.' }] } }] }));
+  };
+  const base = { key, ApiPhone: '0507070707', ApiCallId: 'nc' };
+  // 1) asked by the caller
+  next = { functionCall: { name: 'new_conversation', args: {} } };
+  assert.equal(await call(env, { ...base, q1: 'בוא נתחיל מחדש' }, f), 'id_list_message=t-תשובה.t-מתחילים שיחה חדשה&');
+  // Yemot enters the extension again (the old values may still be sent): a fresh start, the next question is q2
+  assert.match(await call(env, { ...base, q1: 'בוא נתחיל מחדש' }, f), /=q2,no,/);
+  // the new conversation does not remember the old one
+  bodies.length = 0;
+  await call(env, { ...base, q1: 'x', q2: 'שאלה חדשה' }, f);
+  assert.equal(bodies[0].contents.length, 1);
+  // 2) the call limit (2 per conversation) is reached: a new conversation, not a hang-up
+  assert.equal(await call(env, { ...base, q1: 'x', q2: 'x', q3: 'עוד שאלה' }, f), 'id_list_message=t-תשובה.t-הגעתם למספר השאלות המרבי לשיחה אחת.t-מתחילים שיחה חדשה&');
+  assert.match(await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x' }, f), /=q4,no,/);
+  // the admin's name for regular callers asking for admin actions
+  assert.match(bodies.at(-1).systemInstruction.parts[0].text, /שיבקש מהמנהל הראשי/);
+});
+
+test('every ending other than a new conversation hangs up (a bare "&" would enter the line again)', async () => {
+  const { env, key } = await setup();
+  assert.match(await call(env, { key: 'bad', ApiPhone: '0501', ApiCallId: 'a' }), /go_to_folder=hangup$/);
+  assert.match(await call(env, { key, ApiCallId: 'b' }), /לא זוהה[\s\S]*go_to_folder=hangup$/);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', enabled: false }));
+  assert.match(await call(env, { key, ApiPhone: '0501234567', ApiCallId: 'c' }), /השירות סגור[\s\S]*go_to_folder=hangup$/);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', access: 'list' }));
+  assert.match(await call(env, { key, ApiPhone: '0501234567', ApiCallId: 'd' }), /אין הרשאה[\s\S]*go_to_folder=hangup$/);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice' }));
+  assert.match(await call(env, { key, ApiPhone: '0501234567', ApiCallId: 'e', q1: '', q2: '' }), /לא נשמעה שאלה[\s\S]*go_to_folder=hangup$/);
 });

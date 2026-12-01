@@ -37,6 +37,16 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // A call's conversation: after "start a new conversation" the reply ends with "&" and Yemot enters the
+  // extension again in the same call. The new conversation counts and remembers only messages after from_id,
+  // and its questions are named after base (q<base+1> …) so they never clash with the earlier ones.
+  `CREATE TABLE IF NOT EXISTS ai_calls (
+    call_id TEXT PRIMARY KEY,
+    from_id INTEGER NOT NULL DEFAULT 0,       -- messages with a larger id belong to the current conversation
+    base INTEGER NOT NULL DEFAULT 0,          -- the last question number used before it
+    restart INTEGER NOT NULL DEFAULT 0,       -- 1 = the next request is Yemot entering the extension again
+    at INTEGER NOT NULL
+  )`,
   // Every question and answer (also the history the AI sees within a call).
   `CREATE TABLE IF NOT EXISTS ai_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,7 +163,8 @@ export const DEFAULTS = {
   musicVocals: 'both',     // none = instrumental only | male = men only | both = men, or a woman when the caller asks for it         // pieces per phone per day (admins: no limit)
   searchModel: 'gemini-3.5-flash-lite', // a fast model for web searches (falls back to the answer model)
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
-  adminPhones: [],        // phones that may give admin commands by voice, and are not limited
+  adminPhones: [],
+  adminName: '',          // who callers are told to ask for admin actions ("ask …")        // phones that may give admin commands by voice, and are not limited
   listenMode: 'record',   // record = recorded in Yemot and sent to Gemini as audio (no speech-recognition units) | voice = Yemot's speech recognition
   silenceSec: 3,          // silence that ends a spoken question (voice mode only)
   maxRecordSec: 30,       // the longest spoken question
@@ -197,6 +208,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     musicVocals: ['none', 'male', 'both'].includes(c.musicVocals) ? c.musicVocals : base.musicVocals,
     searchModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.searchModel ?? '')) ? String(c.searchModel) : base.searchModel,
     webSearch: bool(c.webSearch, base.webSearch),
+    adminName: text(c.adminName, 40, base.adminName),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
     listenMode: ['record', 'voice'].includes(c.listenMode) ? c.listenMode : base.listenMode,
     silenceSec: int(c.silenceSec, 1, 10, base.silenceSec),

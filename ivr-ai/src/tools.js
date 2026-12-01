@@ -31,6 +31,10 @@ function SETTINGS_DECL() {
 
 const PER = { type: 'STRING', description: 'day | week | month | ever, או פרק זמן מתגלגל כמו 12h, 3d, 90m' };
 
+/** For a caller who is not an admin: admin requests are answered with who to ask. */
+export const userNote = (cfg) =>
+  `המתקשר אינו מנהל השלוחה. אם הוא מבקש פעולת ניהול (חסימה או הרשאה של טלפון, מכסות, הגדרות, קבוצות, משתמשים, יחידות או נתוני השלוחה), אמור לו בנימוס שהוא לא המנהל ואין לו הרשאה לזה, ושיבקש מ${cfg.adminName || 'מנהל השלוחה'}.`;
+
 export const ADMIN_NOTE = [
   'המתקשר הוא מנהל השלוחה. יש לך כלים לפעולות ניהול: קבוצות של טלפונים (יצירה, צירוף, מכסה משותפת), מכסת מוזיקה, מידע על השלוחה, על החשבון (יחידות ימות המשיח, שימוש ב-Gemini) ועל טלפון, הרשאה או חסימה של טלפון, מכסה לטלפון, איפוס מונה, הגבלות כלליות, וכל הגדרות השלוחה (קול, מודל, חיפוש, פתיח, הנחיות ועוד).',
   'בצע פעולה רק כשהמנהל מבקש אותה במפורש. מספרי טלפון שנאמרו במילים המר לספרות (למשל 0501234567). אפשר לפנות למשתמש גם בשם שלו, ולהוסיף משתמש חדש עם מספר ושם. אם חסר פרט, או שהמספר או השם לא ברורים, שאל במקום לנחש.',
@@ -174,6 +178,7 @@ export const CALL_NOTE = [
   'יש לך כלים:',
   'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
   'end_call: ניתוק השיחה. כשהמתקשר מבקש לסיים, לנתק או נפרד, כתוב משפט פרידה קצר והפעל את הכלי.',
+  'new_conversation: התחלת שיחה חדשה מההתחלה (בלי הזיכרון של השיחה הזו). כשהמתקשר מבקש להתחיל מחדש, שיחה חדשה או נושא חדש, אמור משפט קצר והפעל את הכלי.',
   'list_my_files ו-play_file: הקבצים של המתקשר, השאלות שהקליט והמוזיקה שנוצרה לו. כשהוא מבקש לשמוע משהו, מצא אותו ברשימה והפעל play_file. הקובץ יושמע מיד אחרי התשובה שלך, אז כתוב רק משפט קצר כמו "הנה ההקלטה".',
   'create_music: יצירת קטע מוזיקה לפי בקשה, אפשר גם עם מילים. השירה בקול גבר, אלא אם המתקשר ביקש במפורש זמרת (singer: female). אם המתקשר רוצה שיר ולא אמר מילים, כתוב לו מילים קצרות בעצמך. היצירה לוקחת בערך דקה, ואחר כך אפשר לשמוע את הקטע עם play_file, גם בשיחה אחרת.',
 ].join('\n');
@@ -181,6 +186,7 @@ export const CALL_NOTE = [
 const CALL_DECLARATIONS = [
   { name: 'web_search', description: 'חיפוש מידע עדכני ברשת (Google). מחזיר את העובדות שנמצאו.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'מה לחפש, כולל מקום ותאריך כשצריך' } }, required: ['query'] } },
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'new_conversation', description: 'התחלת שיחה חדשה מההתחלה אחרי התשובה הנוכחית.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_my_files', description: 'הקבצים של המתקשר עצמו: הקלטות השאלות שלו, עם תאריך ונוסח, וקטעי המוזיקה שנוצרו לו. רק מנהל יכול לבקש של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
   { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה: הקלטה או מוזיקה, לפי המזהה מהרשימה.', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
@@ -191,7 +197,7 @@ const CALL_DECLARATIONS = [
  * admin phone. `state.hangup` turns true when the AI asked to end the call.
  */
 export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fetch }) {
-  const state = { hangup: false, tokens: 0, play: null };
+  const state = { hangup: false, newConversation: false, tokens: 0, play: null };
   const adm = admin ? adminFunctions(env, phone) : null;
   const declarations = [...CALL_DECLARATIONS.filter((d) => (d.name !== 'web_search' || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
   return {
@@ -205,6 +211,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, fetchImpl = fe
         return { found: r.text };
       }
       if (name === 'end_call') { state.hangup = true; return { done: true }; }
+      if (name === 'new_conversation') { state.newConversation = true; return { done: true }; }
       if (name === 'list_my_files') {
         if (args.phone && !admin) {
           // a regular caller hears only their own files; say so plainly, so the AI does not present them as someone else's
