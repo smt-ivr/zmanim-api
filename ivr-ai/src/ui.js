@@ -644,7 +644,8 @@ async function viewRules() {
     '<label class="f">מי מורשה להשתמש<select name="access"><option value="all"' + (c.access === 'all' ? ' selected' : '') + '>כל מספר מזוהה, חוץ מחסומים</option><option value="list"' + (c.access === 'list' ? ' selected' : '') + '>רק מספרים שסומנו "מורשה"</option></select></label>' +
     '</div><p class="hint">מספר חסוי לא יכול להשתמש אף פעם, כי ההגבלות נספרות לפי מספר הטלפון. מורשים וחסומים מסמנים בלשונית "טלפונים והרשאות".</p>' +
     '<div class="section-t">' + ic('key') + ' ניהול בקול</div>' +
-    '<label class="f">טלפונים של מנהל (מופרדים בפסיק)<input name="adminPhones" dir="ltr" value="' + esc((c.adminPhones || []).join(', ')) + '" placeholder="0501234567"></label>' +
+    '<div class="grid2"><label class="f">טלפונים של מנהל (מופרדים בפסיק)<input name="adminPhones" dir="ltr" value="' + esc((c.adminPhones || []).join(', ')) + '" placeholder="0501234567"></label>' +
+    '<label class="f">שם המנהל (למי להפנות בקשות ניהול)<input name="adminName" maxlength="40" value="' + esc(c.adminName || '') + '" placeholder="מנהל השלוחה"></label></div>' +
     '<p class="hint">מהמספרים האלה אפשר לבקש בשיחה פעולות ניהול, למשל "תחסום את 050...", "תן ל-050... עשרים שאלות ביום", "תאפס את המונה של...", "תסגור את השלוחה", "כמה שאלות היו היום". הם לא מוגבלים במכסה. שימו לב: מספר מתקשר אפשר לזייף, ולכן לא כדאי לתת כאן מספר שאינו בשימוש שלכם בלבד.</p>' +
     '<div class="section-t">' + ic('week') + ' כמה שאלות</div><div class="grid2">' +
     '<label class="f">כמה שאלות לכל טלפון (0 = ללא הגבלה)<input name="maxQ" type="number" min="0" max="99999" value="' + c.maxQ + '"></label>' +
@@ -667,7 +668,7 @@ async function viewRules() {
     const f = new FormData(e.target);
     try {
       await api('config', { method: 'PUT', body: {
-        enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
+        enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), adminName: f.get('adminName') || '', maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
         instructions: f.get('instructions'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
       } });
       toast('נשמר');
