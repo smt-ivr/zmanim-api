@@ -59,7 +59,8 @@ test('a call: greeting, question, answer, next question; history is sent', async
   assert.equal(sent.length, 1);
   assert.equal(sent[0].headers['x-goog-api-key'], 'test-key-0123456789abcdefghij');
   assert.match(sent[0].body.systemInstruction.parts[0].text, /עוזר טלפוני/);
-  assert.match(sent[0].body.systemInstruction.parts[0].text, /מכסה: 10 שאלות היום\. כבר שאל 0, והשאלה הנוכחית היא שאלה מספר 1\. אחריה יישארו לו 9/);
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /מכסה: 10 שאלות היום\. הוא שאל כבר 0 לפני השאלה הנוכחית, ואחריה יישארו 9/);
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /זו לא השאלה האחרונה: אחרי התשובה הוא יכול לשאול עוד 4 שאלות בשיחה הזו/);
   // Yemot repeats the same request: same answer, Gemini not asked again
   assert.equal(await call(env, { ...base, q1: 'מה השעה' }, f), second);
   assert.equal(sent.length, 1);
@@ -490,4 +491,29 @@ test('every ending other than a new conversation hangs up (a bare "&" would ente
   assert.match(await call(env, { key, ApiPhone: '0501234567', ApiCallId: 'd' }), /אין הרשאה[\s\S]*go_to_folder=hangup$/);
   await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice' }));
   assert.match(await call(env, { key, ApiPhone: '0501234567', ApiCallId: 'e', q1: '', q2: '' }), /לא נשמעה שאלה[\s\S]*go_to_folder=hangup$/);
+});
+
+test('the AI is told plainly whether this is the last question (of the call, or of the period)', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', maxQ: 3, perCall: 2 }));
+  const sent = [];
+  const f = fakeGemini(sent);
+  const sys = () => sent.at(-1).body.systemInstruction.parts[0].text;
+  const base = { key, ApiPhone: '0506060606', ApiCallId: 'l' };
+  await call(env, { ...base, q1: 'א' }, f);
+  assert.match(sys(), /זו לא השאלה האחרונה: אחרי התשובה הוא יכול לשאול עוד 1 שאלות/);
+  await call(env, { ...base, q1: 'א', q2: 'ב' }, f);
+  assert.match(sys(), /זו השאלה האחרונה בשיחה הזו\. אחרי התשובה תתחיל אוטומטית שיחה חדשה/);
+  await call(env, { ...base, q1: 'א', q2: 'ב' }, f); // Yemot enters again: a new conversation
+  await call(env, { ...base, q1: 'א', q2: 'ב', q3: 'ג' }, f);
+  assert.match(sys(), /זו השאלה האחרונה שלו היום\. אחרי התשובה השיחה תסתיים/);
+});
+
+test('the AI always knows the date and time in Israel', async () => {
+  const { nowText, systemText } = await import('../src/gemini.js');
+  const t = nowText(Date.UTC(2026, 11, 1, 21, 30)); // 23:30 in Israel
+  assert.match(t, /השעה 23:30 בשעון ישראל \(לילה\)/);
+  assert.match(t, /דצמבר 2026/);
+  assert.match(nowText(Date.UTC(2026, 11, 2, 6, 0)), /08:00 בשעון ישראל \(בוקר\)/);
+  assert.match(systemText('', { maxChars: 600 }), /^עכשיו /);
 });
