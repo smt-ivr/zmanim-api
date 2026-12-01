@@ -1,6 +1,9 @@
 name = "zmanim"
 main = "api/src/index.js"
 compatibility_date = "2026-10-01"
+# fetch() goes out like a regular client, so pages on this same domain served by other Workers
+# (smti.uk/salamon …) are reached too; the AI line reads web pages for callers (ivr-ai/src/web.js).
+compatibility_flags = ["global_fetch_strictly_public"]
 
 # Static files in ./web: the public site at the root, the admin UI in /admin/.
 # Both only talk to the API over HTTP, so either can move to its own project.
