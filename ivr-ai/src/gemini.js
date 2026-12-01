@@ -74,19 +74,35 @@ export async function ask({ key, cfg, instructions, question, audio = null, hist
   let useSearch = search;
   const tools = () => [...(useSearch ? [{ google_search: {} }] : []), ...(functions ? [{ functionDeclarations: functions.declarations }] : [])];
   const deadline = Date.now() + cfg.timeoutSec * 1000;
-  const send = async () => {
+  const sendTo = async (model) => {
     try {
       const t = tools();
-      const res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
+      const res = await fetchImpl(ENDPOINT + encodeURIComponent(model) + ':generateContent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText(instructions, cfg) }] }, contents, generationConfig, ...(t.length ? { tools: t } : {}) }),
         signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
       });
-      return { res, data: await res.json().catch(() => ({})) };
+      return { res, data: await res.json().catch(() => ({})), model };
     } catch (e) {
       throw new AiError(e?.name === 'TimeoutError' ? 'Gemini לא ענה בזמן' : `אין חיבור ל-Gemini: ${e?.message || e}`);
     }
+  };
+  /**
+   * The answer model; when it has not answered after backupAfterSec, a fast backup model is asked too, and the
+   * first good reply wins (Gemini's reply time varies a lot: the same question takes 2 seconds or 30).
+   * A backup that fails changes nothing: the answer model is still awaited.
+   */
+  const send = async () => {
+    const primary = sendTo(cfg.model);
+    if (!cfg.backupModel || cfg.backupModel === cfg.model || !(cfg.backupAfterSec > 0)) return primary;
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => r('late'), cfg.backupAfterSec * 1000); });
+    const first = await Promise.race([primary.then((v) => ({ v }), (e) => ({ e })), late]);
+    clearTimeout(timer);
+    if (first !== 'late') { if (first.e) throw first.e; return first.v; }
+    const backup = sendTo(cfg.backupModel).then((v) => (v.res.ok ? v : Promise.reject(new AiError('backup failed'))));
+    try { return await Promise.any([primary, backup]); } catch { return primary; } // both failed: the answer model's error
   };
   /** Sends, and asks again without a setting the model refuses (thinking level, or search together with actions). */
   const sendOk = async () => {

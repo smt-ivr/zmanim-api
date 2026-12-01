@@ -747,6 +747,8 @@ async function viewSetup() {
     '<label class="f">אורך תשובה מקסימלי (תווים)<input name="maxChars" type="number" min="50" max="4000" value="' + c.maxChars + '"></label>' +
     '<label class="f">יצירתיות (0 עד 2)<input name="temperature" type="number" min="0" max="2" step="0.1" value="' + c.temperature + '"></label>' +
     '<label class="f">זמן המתנה מקסימלי לתשובה (שניות)<input name="timeoutSec" type="number" min="3" max="60" value="' + c.timeoutSec + '"></label>' +
+    '<label class="f">מודל גיבוי כשהמודל איטי (ריק = כבוי)<input name="backupModel" dir="ltr" list="models" value="' + esc(c.backupModel || '') + '"></label>' +
+    '<label class="f">אחרי כמה שניות לשאול גם את הגיבוי<input name="backupAfterSec" type="number" min="0" max="50" value="' + c.backupAfterSec + '"></label>' +
     sw('noThinking', c.noThinking, 'תשובה מהירה', 'בלי שלב "חשיבה", או עם חשיבה מינימלית במודלים החדשים. מומלץ בטלפון') +
     sw('history', c.history, 'זיכרון בתוך השיחה', 'ה-AI רואה את השאלות והתשובות הקודמות באותה שיחה') +
     sw('keepRecordings', c.keepRecordings, 'לשמור את הקלטות השאלות', 'נשמרות בימות המשיח בתיקייה aiq, ואפשר לשמוע אותן בלשונית שיחות. כבוי: נמחקות מיד אחרי השליחה ל-Gemini') +
@@ -830,7 +832,7 @@ async function viewSetup() {
     const f = new FormData(e.target);
     try {
       await api('config', { method: 'PUT', body: {
-        model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'),
+        model: String(f.get('model') || '').trim(), maxChars: f.get('maxChars'), temperature: f.get('temperature'), timeoutSec: f.get('timeoutSec'), backupModel: String(f.get('backupModel') || '').trim(), backupAfterSec: f.get('backupAfterSec'),
         noThinking: f.has('noThinking'), history: f.has('history'), webSearch: f.has('webSearch'), keepRecordings: f.has('keepRecordings'), musicEnabled: f.has('musicEnabled'), musicPerDay: f.get('musicPerDay'), musicVocals: f.get('musicVocals'), lang: f.get('lang'), listenMode: f.get('listenMode'), silenceSec: f.get('silenceSec'), maxRecordSec: f.get('maxRecordSec'),
 voice: f.get('voice'), ttsVoice: f.get('ttsVoice'), ttsModel: String(f.get('ttsModel') || '').trim(),
                 ...holdValue(f.get('hold'), f.get('holdName')), holdContinue: f.has('holdContinue'),

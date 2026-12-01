@@ -151,7 +151,9 @@ export const DEFAULTS = {
   noThinking: true,       // faster answers (only models that support turning thinking off)
   temperature: 0.7,
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
-  timeoutSec: 30,         // the whole reply, a web search included
+  timeoutSec: 30,
+  backupModel: 'gemini-3.5-flash-lite', // asked too when the answer model is slow; the first reply wins ('' = off)
+  backupAfterSec: 8,         // the whole reply, a web search included
   history: true,          // the AI sees the earlier questions and answers of the same call
   voice: 'yemot',         // how the answer is read: yemot (Yemot's text-to-speech) | gemini (a Gemini voice, uploaded to Yemot)
   ttsModel: 'gemini-3.8-flash-tts',
@@ -197,6 +199,8 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     temperature: num(c.temperature, 0, 2, base.temperature),
     maxChars: int(c.maxChars, 50, 4000, base.maxChars),
     timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
+    backupModel: c.backupModel === '' ? '' : /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.backupModel ?? '')) ? String(c.backupModel) : base.backupModel,
+    backupAfterSec: int(c.backupAfterSec, 0, 50, base.backupAfterSec),
     history: bool(c.history, base.history),
     voice: ['yemot', 'gemini'].includes(c.voice) ? c.voice : base.voice,
     ttsModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.ttsModel ?? '')) ? String(c.ttsModel) : base.ttsModel,

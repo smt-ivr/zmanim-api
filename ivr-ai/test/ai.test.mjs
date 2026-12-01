@@ -517,3 +517,24 @@ test('the AI always knows the date and time in Israel', async () => {
   assert.match(nowText(Date.UTC(2026, 11, 2, 6, 0)), /08:00 בשעון ישראל \(בוקר\)/);
   assert.match(systemText('', { maxChars: 600 }), /^עכשיו /);
 });
+
+test('a slow answer model: after backupAfterSec a backup model is asked too, and the first reply wins', async () => {
+  const { ask } = await import('../src/gemini.js');
+  const { cleanConfig } = await import('../src/data.js');
+  const cfg = cleanConfig({ model: 'slow-model', backupModel: 'fast-model', backupAfterSec: 0.05, timeoutSec: 5 });
+  cfg.backupAfterSec = 0.05; // (the page allows whole seconds; the test uses a fraction)
+  const asked = [];
+  const reply = (text, ms) => new Promise((r) => setTimeout(() => r(new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }))), ms));
+  const f = (url) => { const m = /models\/([^:]+)/.exec(url)[1]; asked.push(m); return m === 'slow-model' ? reply('איטי', 400) : reply('מהיר', 10); };
+  const r = await ask({ key: 'k', cfg, instructions: '', question: 'שאלה', fetchImpl: f });
+  assert.equal(r.text, 'מהיר');
+  assert.deepEqual(asked, ['slow-model', 'fast-model']);
+  // a quick answer model: no backup call
+  asked.length = 0;
+  const f2 = (url) => { asked.push(/models\/([^:]+)/.exec(url)[1]); return reply('מהיר', 5); };
+  assert.equal((await ask({ key: 'k', cfg, instructions: '', question: 'שאלה', fetchImpl: f2 })).text, 'מהיר');
+  assert.deepEqual(asked, ['slow-model']);
+  // the backup fails: the answer model's reply is still used
+  const f3 = (url) => (/fast-model/.test(url) ? Promise.resolve(new Response('{}', { status: 500 })) : reply('איטי', 150));
+  assert.equal((await ask({ key: 'k', cfg, instructions: '', question: 'שאלה', fetchImpl: f3 })).text, 'איטי');
+});
