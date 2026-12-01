@@ -5,7 +5,7 @@
 // Stateless: Yemot sends back every value read in the call (q1, q2 …), so the step is known from the
 // highest name present. Answers are saved per (ApiCallId, name): a repeated request answers the same
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
-import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesFor, run, speakPer, usedQuestions } from './data.js';
+import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
 import { ask, speak } from './gemini.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
@@ -97,7 +97,7 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } 
     if (!cfg.enabled) return reply(end([T.closed]));
     const phone = normalizePhone(p.ApiPhone);
     if (!phone) return reply(end([T.noPhone]));
-    const rules = rulesFor(cfg, await getPhone(env, phone), phone);
+    const rules = await rulesOf(env, cfg, phone);
     if (!rules.allowed) return reply(end([T.denied]));
     const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     const q = lastQuestion(p);
@@ -117,7 +117,7 @@ async function start(c) {
   const lines = [cfg.greeting];
   if (rules.maxQ > 0) {
     const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
-    if (used >= rules.maxQ) return end([limitLine(rules.per)]);
+    if (used >= rules.maxQ) return endCall([limitLine(rules.per)]);
     if (cfg.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
   }
   return listen(c, lines, 1);
@@ -132,8 +132,8 @@ async function onQuestion(c, { n, value }) {
   if (saved) return after(c, n, saved); // Yemot repeated the request
 
   if (isEmpty(value)) return notHeard(c, n);
-  if ((await callCount(env, callId)) >= rules.perCall) return end([T.callMax]);
-  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return end([limitLine(rules.per)]);
+  if ((await callCount(env, callId)) >= rules.perCall) return endCall([T.callMax]);
+  if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return endCall([limitLine(rules.per)]);
 
   const account = await callerInfo(c);
   const history = cfg.history
@@ -188,9 +188,9 @@ async function callerInfo(c) {
   const per = speakPer(rules.per) || 'בסך הכל';
   const lines = [
     'פרטי החשבון של המתקשר (אמת, לשימושך כשהוא שואל על החשבון שלו):',
-    `מספר הטלפון: ${phone}${row?.name ? `, שם: ${row.name}` : ''}${rules.admin ? ', מנהל השלוחה' : ''}`,
+    `מספר הטלפון: ${phone}${row?.name ? `, שם: ${row.name}` : ''}${rules.groupName ? `, בקבוצה: ${rules.groupName}` : ''}${rules.admin ? ', מנהל השלוחה' : ''}`,
     rules.maxQ > 0
-      ? `מכסה: ${rules.maxQ} שאלות ${per}. כבר שאל ${used}, והשאלה הנוכחית היא שאלה מספר ${used + 1}. אחריה יישארו לו ${Math.max(0, rules.maxQ - used - 1)}.`
+      ? `מכסה: ${rules.maxQ} שאלות ${per}${rules.sharedQ ? ' לכל הקבוצה יחד' : ''}. כבר ${rules.sharedQ ? 'נשאלו בקבוצה' : 'שאל'} ${used}, והשאלה הנוכחית היא שאלה מספר ${used + 1}. אחריה יישארו לו ${Math.max(0, rules.maxQ - used - 1)}.`
       : `אין לו הגבלת שאלות. שאל ${used} שאלות ${per}.`,
     `בשיחה הזו: זו שאלה מספר ${inCall + 1} מתוך ${rules.perCall} המותרות בשיחה אחת.`,
   ];
@@ -232,8 +232,7 @@ async function after(c, n, row) {
   const t = await tail(c, row);
   // With a Gemini voice the file already says what follows the answer
   const lines = [row.audio ? { file: row.audio } : row.answer, row.play ? { file: row.play } : '', row.audio && row.spokenTail === t.text ? '' : t.text];
-  if (t.kind === 'hangup') return endCall(lines);
-  if (t.kind === 'end') return end(lines);
+  if (t.kind === 'hangup' || t.kind === 'end') return endCall(lines); // asked to, or a limit was reached: hang up
   return listen(c, lines, n + 1);
 }
 

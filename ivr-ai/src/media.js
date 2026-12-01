@@ -1,7 +1,7 @@
 // The caller's files: the questions they recorded (kept in Yemot, ai_messages.rec) and music the AI made
 // for them (ai_media). The AI can list them and play one in the call; music is made in the background
 // (it takes longer than a phone reply) and is ready a minute or so later.
-import { all, first, nowSec, run, todayStart } from './data.js';
+import { all, first, nowSec, rulesOf, run, todayStart, whoCounts } from './data.js';
 import { makeMusic } from './gemini.js';
 import { REC_FOLDER, upload, yemotToken } from './yemot.js';
 
@@ -41,9 +41,14 @@ export async function startMusic(env, { cfg, key, phone, admin, prompt, lyrics =
   if (!cfg.musicEnabled) throw new Error('יצירת מוזיקה כבויה');
   const token = await yemotToken(env);
   if (!token) throw new Error('לא הוגדר טוקן של ימות המשיח');
-  if (!admin && cfg.musicPerDay >= 0) {
-    const n = (await first(env, `SELECT COUNT(*) AS n FROM ai_media WHERE phone = ? AND at >= ?`, phone, todayStart())).n;
-    if (n >= cfg.musicPerDay) throw new Error(`אפשר ליצור עד ${cfg.musicPerDay} קטעי מוזיקה ביום`);
+  const rules = await rulesOf(env, cfg, phone);
+  if (!admin && rules.musicPerDay >= 0) {
+    // the phone's own limit, its group's, or the general one; a shared group counts all its members together
+    const [where, params] = whoCounts(phone, rules, rules.sharedMusic);
+    const n = (await first(env, `SELECT COUNT(*) AS n FROM ai_media WHERE ${where} AND at >= ?`, ...params, todayStart())).n;
+    if (n >= rules.musicPerDay) {
+      throw new Error(rules.musicPerDay === 0 ? 'ליצירת מוזיקה אין הרשאה' : `אפשר ליצור עד ${rules.musicPerDay} קטעי מוזיקה ביום${rules.sharedMusic ? ' לכל הקבוצה יחד' : ''}`);
+    }
   }
   const text = String(prompt ?? '').trim().slice(0, 500);
   const words = cfg.musicVocals !== 'none' ? String(lyrics ?? '').trim().slice(0, 1500) : '';

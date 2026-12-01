@@ -76,8 +76,8 @@ test('limits: per period, per call, blocked, allow-list and personal instruction
   const base = { key, ApiPhone: '0501111111', ApiCallId: 'a' };
   await call(env, { ...base, q1: 'שאלה' }, f);
   const last = await call(env, { ...base, q1: 'שאלה', q2: 'עוד' }, f);
-  assert.match(last, /^id_list_message=t-תשובה 2.*t-זו הייתה השאלה האחרונה שלכם היום&$/);
-  assert.match(await call(env, { ...base, ApiCallId: 'b' }, f), /ניצלתם את מכסת השאלות היום/);
+  assert.match(last, /^id_list_message=t-תשובה 2.*t-זו הייתה השאלה האחרונה שלכם היום&go_to_folder=hangup$/);
+  assert.equal(await call(env, { ...base, ApiCallId: 'b' }, f), 'id_list_message=t-ניצלתם את מכסת השאלות היום&go_to_folder=hangup'); // and hangs up
 
   // a personal limit and a counter reset
   await admin(env, 'PUT', 'phones/0501111111', { max_q: 5, instructions: 'ענה באנגלית', instr_mode: 'replace' }, token);
@@ -371,4 +371,75 @@ test('a regular caller cannot list or play someone else\'s files; an admin can',
   assert.equal((await adm.run('list_my_files', { phone: '0501111000' })).recordings[0].question, 'של אחר');
   await adm.run('play_file', { type: 'recording', id });
   assert.equal(adm.state.play, '/aiq/o_1');
+});
+
+test('groups: settings for members, a member own setting wins, and a shared limit for the whole group', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'config', { maxQ: 10, musicPerDay: 3 }, token);
+  const g = (await admin(env, 'POST', 'groups', { name: 'משפחה', max_q: 2, per: 'day', shared: true, music_per_day: 1, instructions: 'קרא לכולם בשמם', status: 'allowed' }, token)).data;
+  assert.ok(g.id);
+  for (const ph of ['0501000001', '0501000002']) assert.equal((await admin(env, 'POST', `groups/${g.id}/members`, { phone: ph }, token)).status, 200);
+  const info = (await admin(env, 'GET', `groups/${g.id}`, null, token)).data;
+  assert.equal(info.members.length, 2);
+
+  // the shared limit: 2 questions for both phones together
+  const sent = [];
+  const f = fakeGemini(sent);
+  assert.match(await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g1' }), /נותרו לכם 2 שאלות/);
+  await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g1', q1: 'שאלה' }, f);
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /קרא לכולם בשמם/); // the group's instructions
+  assert.match(sent[0].body.systemInstruction.parts[0].text, /בקבוצה: משפחה/);
+  assert.match(await call(env, { key, ApiPhone: '0501000002', ApiCallId: 'g2' }), /נותרה לכם שאלה אחת/); // counted together
+  await call(env, { key, ApiPhone: '0501000002', ApiCallId: 'g2', q1: 'עוד' }, f);
+  assert.match(await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g3' }), /ניצלתם[\s\S]*go_to_folder=hangup$/);
+  const groups = (await admin(env, 'GET', 'groups', null, token)).data;
+  assert.equal(groups[0].used, 2);
+  assert.equal(groups[0].members, 2);
+
+  // a member with a limit of their own is counted alone
+  await admin(env, 'PUT', 'phones/0501000002', { group_id: g.id, max_q: 5 }, token);
+  assert.match(await call(env, { key, ApiPhone: '0501000002', ApiCallId: 'g4' }), /נותרו לכם 4 שאלות/);
+  // resetting the group's counter opens the shared limit again
+  await admin(env, 'POST', `groups/${g.id}/reset`, null, token);
+  assert.match(await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g5' }), /נותרו לכם 2 שאלות|נותרה לכם/);
+
+  // the group's status: blocked group, but a member's own "allowed" wins
+  await admin(env, 'PUT', `groups/${g.id}`, { name: 'משפחה', status: 'blocked', shared: true }, token);
+  assert.match(await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g6' }), /אין הרשאה/);
+  await admin(env, 'PUT', 'phones/0501000001', { group_id: g.id, status: 'allowed' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0501000001', ApiCallId: 'g7' }), /^read=/);
+
+  // the phone list shows the group; deleting the group frees its members
+  const phones = (await admin(env, 'GET', 'phones', null, token)).data;
+  assert.equal(phones.find((p) => p.phone === '0501000001').group_name, 'משפחה');
+  await admin(env, 'DELETE', `groups/${g.id}`, null, token);
+  assert.equal((await admin(env, 'GET', 'phones/0501000001', null, token)).data.group_id, null);
+});
+
+test('music limit: per phone, per group (shared), and the general one', async () => {
+  const { env } = await setup();
+  const { rulesFor, DEFAULTS } = await import('../src/data.js');
+  const cfg = { ...DEFAULTS, musicPerDay: 3 };
+  assert.equal(rulesFor(cfg, null, '0501').musicPerDay, 3);
+  assert.equal(rulesFor(cfg, { music_per_day: 0 }, '0501', { music_per_day: 5 }).musicPerDay, 0); // the phone's own wins
+  const r = rulesFor(cfg, {}, '0501', { id: 1, music_per_day: 5, shared: 1 });
+  assert.equal(r.musicPerDay, 5);
+  assert.equal(r.sharedMusic, true);
+  assert.equal(rulesFor({ ...cfg, adminPhones: ['0509'] }, null, '0509').musicPerDay, -1); // the admin: no limit
+});
+
+test('groups by voice: create a group, put a user in it by name, reset its counter', async () => {
+  const { env } = await setup();
+  const a = adminFunctions(env, 'test');
+  await a.run('add_user', { phone: '0501230001', name: 'שרה' });
+  const g = await a.run('set_group', { name: 'כיתה', max_q: 3, shared: true, music_per_day: 0 });
+  assert.equal(g.shared, true);
+  const p = await a.run('set_phone', { phone: 'שרה', group: 'כיתה' });
+  assert.equal(p.group, 'כיתה');
+  assert.equal(p.shared_with_group, true);
+  assert.equal(p.music_per_day, 0);
+  assert.equal((await a.run('list_groups', {})).groups[0].members, 1);
+  assert.equal((await a.run('reset_group_counter', { name: 'כית' })).group, 'כיתה');
+  assert.equal((await a.run('set_phone', { phone: 'שרה', group: 'ללא' })).group, null);
 });

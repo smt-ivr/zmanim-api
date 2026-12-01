@@ -327,6 +327,7 @@ const TABS = [
   ['home', 'סקירה', 'home'],
   ['messages', 'שיחות', 'chat'],
   ['phones', 'טלפונים והרשאות', 'users'],
+  ['groups', 'קבוצות', 'shield'],
   ['rules', 'הגבלות והנחיות', 'shield'],
   ['test', 'בדיקה', 'spark'],
   ['setup', 'חיבור והגדרות', 'sliders'],
@@ -353,7 +354,7 @@ function showTab(tab) {
   state.tab = tab; store.set('ai_tab', tab);
   $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
-  ({ home: viewHome, messages: viewMessages, phones: viewPhones, rules: viewRules, test: viewTest, setup: viewSetup })[tab]().catch(fail);
+  ({ home: viewHome, messages: viewMessages, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, setup: viewSetup })[tab]().catch(fail);
 }
 
 const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</span>' + (name ? ' <span class="muted small">' + esc(name) + '</span>' : '');
@@ -474,7 +475,7 @@ async function viewPhones() {
       rows.map((p) => {
         const [st, c] = STATUS[p.status];
         const own = [p.max_q != null || p.per ? 'מכסה' : '', p.per_call != null ? 'לשיחה' : '', p.instructions ? (p.instr_mode === 'replace' ? 'הנחיות במקום' : 'הנחיות') : ''].filter(Boolean);
-        return '<tr class="click" data-open="' + esc(p.phone) + '"><td>' + phoneLabel(p.phone, p.name) + '</td>' +
+        return '<tr class="click" data-open="' + esc(p.phone) + '"><td>' + phoneLabel(p.phone, p.name) + (p.group_name ? ' <span class="chip gold">' + esc(p.group_name) + (p.shared ? ' · משותף' : '') + '</span>' : '') + '</td>' +
           '<td><span class="chip ' + c + '">' + st + '</span>' + (!p.allowed && p.status !== 'blocked' ? ' <span class="chip warn">לא מורשה</span>' : '') + '</td>' +
           '<td class="num">' + (p.limit > 0 ? num(p.used) + ' / ' + num(p.limit) + ' <span class="muted small">' + perText(p.eff_per) + '</span>' : num(p.used) + ' <span class="muted small">ללא הגבלה</span>') + '</td>' +
           '<td class="hide-sm">' + (own.length ? own.map((o) => '<span class="chip accent">' + o + '</span>').join(' ') : '<span class="muted small">כלליות</span>') + '</td>' +
@@ -502,6 +503,7 @@ async function viewPhones() {
 async function openPhone(phone) {
   const p = phone ? await api('phones/' + encodeURIComponent(phone)) : { phone: '', name: '', status: 'default', max_q: null, per: null, per_call: null, instructions: '', instr_mode: 'add', has_rules: false, used: 0, total: 0, limit: 0 };
   const cfg = (await api('config')).config;
+  const groups = await api('groups');
   const recent = phone ? (await api('messages?phone=' + encodeURIComponent(phone))).rows.slice(0, 5) : [];
   const d = dialog(phone ? ic('phone') + ' ' + phoneLabel(p.phone, p.name) : ic('plus') + ' הוספת טלפון',
     (phone ? '<div class="row" style="margin-bottom:14px;gap:14px"><span class="chip ' + STATUS[p.status][1] + '">' + STATUS[p.status][0] + '</span>' +
@@ -511,11 +513,14 @@ async function openPhone(phone) {
     (phone ? '' : '<label class="f">מספר טלפון<input name="phone" required inputmode="tel" dir="ltr" placeholder="05XXXXXXXX"></label>') +
     '<label class="f">שם לזיהוי (לא חובה)<input name="name" maxlength="80" value="' + esc(p.name) + '"></label>' +
     '<label class="f">מצב<select name="status">' + Object.entries(STATUS).map(([k, [t]]) => '<option value="' + k + '"' + (p.status === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f">קבוצה<select name="group_id"><option value="">בלי קבוצה</option>' + groups.map((g) => '<option value="' + g.id + '"' + (p.group_id === g.id ? ' selected' : '') + '>' + esc(g.name) + (g.shared ? ' (מכסה משותפת)' : '') + '</option>').join('') + '</select></label>' +
     '</div><p class="hint">' + (cfg.access === 'all' ? '"רגיל" ו"מורשה" יכולים להשתמש כרגע (כל מספר מזוהה מורשה). "חסום" לא יכול.' : 'כרגע רק "מורשה" יכול להשתמש. "רגיל" ו"חסום" שומעים שאין להם הרשאה.') + '</p>' +
     '<div class="section-t">' + ic('shield') + ' הגבלות אישיות <span class="muted small" style="font-weight:400">ריק = כמו בהגדרה הכללית</span></div><div class="grid2">' +
     '<label class="f">כמה שאלות (0 = ללא הגבלה)<input name="max_q" type="number" min="0" max="99999" value="' + (p.max_q ?? '') + '" placeholder="כללי: ' + cfg.maxQ + '"></label>' +
     '<label class="f">בכל<span>' + perPicker('pper', p.per, true) + '</span></label>' +
-    '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label></div>' +
+    '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
+    '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (p.music_per_day ?? '') + '" placeholder="' + (p.group_name ? 'מהקבוצה' : 'כללי') + ': ' + (p.eff_music ?? cfg.musicPerDay) + '"></label></div>' +
+    '<p class="hint">שדה ריק לוקח את ההגדרה מהקבוצה, ואם אין קבוצה, מההגדרה הכללית. הגבלה אישית לא נספרת במכסה המשותפת של הקבוצה.</p>' +
     '<div class="section-t">' + ic('spark') + ' הנחיות אישיות ל-AI</div>' +
     '<textarea name="instructions" rows="4" maxlength="8000" placeholder="למשל: ענה תמיד באנגלית. או: המתקשר הוא תלמיד, הסבר בפשטות">' + esc(p.instructions) + '</textarea>' +
     '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (p.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
@@ -535,6 +540,7 @@ async function openPhone(phone) {
       if (!target) throw new Error('הקלידו מספר טלפון');
       await api('phones/' + encodeURIComponent(target), { method: 'PUT', body: {
         name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'pper') || null, per_call: f.get('per_call'),
+        group_id: f.get('group_id') || null, music_per_day: f.get('music_per_day'),
         instructions: f.get('instructions'), instr_mode: f.get('instr_mode'),
       } });
       d.close(); toast('נשמר'); if (state.tab === 'phones') viewPhones().catch(fail);
@@ -549,6 +555,80 @@ async function openPhone(phone) {
   if ($('#pdel')) $('#pdel').onclick = async () => {
     if (!(await ask({ title: 'הסרת ההגדרות', text: 'השם, המצב, ההגבלות וההנחיות האישיות יימחקו, והמספר יחזור להגדרות הכלליות. השאלות נשארות.', ok: 'הסרה', danger: true }))) return;
     try { await api('phones/' + encodeURIComponent(phone), { method: 'DELETE' }); d.close(); toast('ההגדרות הוסרו'); if (state.tab === 'phones') viewPhones().catch(fail); } catch (e) { fail(e); }
+  };
+}
+
+// ------------------------------------------------------------------ groups
+async function viewGroups() {
+  const [groups, { config: cfg }] = await Promise.all([api('groups'), api('config')]);
+  const main = $('#main');
+  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>בקבוצה קובעים הגדרות לכמה טלפונים יחד: הרשאה, מכסת שאלות, מכסת מוזיקה והנחיות ל-AI. הגדרה אישית של טלפון גוברת על הקבוצה. ב<b>מכסה משותפת</b> כל חברי הקבוצה נספרים יחד.</div></div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('shield') + ' קבוצות</h3><button class="btn primary" id="addg">' + ic('plus') + ' קבוצה חדשה</button></div>' +
+    (groups.length ? '<div class="table-wrap"><table><thead><tr><th>קבוצה</th><th>חברים</th><th>מכסה</th><th class="hide-sm">מוזיקה ביום</th><th class="hide-sm">מצב</th></tr></thead><tbody>' +
+      groups.map((g) => '<tr class="click" data-g="' + g.id + '"><td><b>' + esc(g.name) + '</b>' + (g.shared ? ' <span class="chip gold">משותפת</span>' : '') + (g.instructions ? ' <span class="chip accent">הנחיות</span>' : '') + '</td>' +
+        '<td class="num">' + num(g.members) + '</td>' +
+        '<td class="num">' + (g.max_q == null ? '<span class="muted small">כללי (' + (cfg.maxQ || 'ללא הגבלה') + ')</span>' : g.max_q === 0 ? 'ללא הגבלה' : (g.shared ? num(g.used) + ' / ' : '') + num(g.max_q) + ' <span class="muted small">' + perText(g.eff_per) + '</span>') + '</td>' +
+        '<td class="hide-sm num">' + (g.music_per_day ?? '<span class="muted small">כללי</span>') + '</td>' +
+        '<td class="hide-sm"><span class="chip ' + STATUS[g.status][1] + '">' + STATUS[g.status][0] + '</span></td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty">' + ic('shield') + 'עדיין אין קבוצות</div>') + '</div>';
+  $('#addg').onclick = () => openGroup(null);
+  $$('[data-g]', main).forEach((tr) => { tr.onclick = () => openGroup(+tr.dataset.g); });
+}
+
+async function openGroup(id) {
+  const [cfg, g, phones] = await Promise.all([api('config').then((r) => r.config), id ? api('groups/' + id) : null, api('phones')]);
+  const v = g || { name: '', status: 'default', max_q: null, per: null, per_call: null, music_per_day: null, shared: false, instructions: '', instr_mode: 'add', members: [] };
+  const memberSet = new Set(v.members.map((m) => m.phone));
+  const d = dialog(id ? ic('shield') + ' ' + esc(v.name) : ic('plus') + ' קבוצה חדשה',
+    '<form id="gfm"><div class="grid2">' +
+    '<label class="f">שם הקבוצה<input name="name" required maxlength="60" value="' + esc(v.name) + '"></label>' +
+    '<label class="f">מצב לחברי הקבוצה<select name="status">' + Object.entries(STATUS).map(([k, [t]]) => '<option value="' + k + '"' + (v.status === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '</div><div class="section-t">' + ic('week') + ' הגבלות <span class="muted small" style="font-weight:400">ריק = כמו בהגדרה הכללית</span></div><div class="grid2">' +
+    '<label class="f">כמה שאלות (0 = ללא הגבלה)<input name="max_q" type="number" min="0" max="99999" value="' + (v.max_q ?? '') + '" placeholder="כללי: ' + cfg.maxQ + '"></label>' +
+    '<label class="f">בכל<span>' + perPicker('gp', v.per, true) + '</span></label>' +
+    '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (v.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
+    '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (v.music_per_day ?? '') + '" placeholder="כללי: ' + cfg.musicPerDay + '"></label>' +
+    sw('shared', v.shared, 'מכסה משותפת', 'השאלות והמוזיקה של כל חברי הקבוצה נספרים יחד, ולא לכל טלפון בנפרד') +
+    '</div><div class="section-t">' + ic('spark') + ' הנחיות ל-AI לחברי הקבוצה</div>' +
+    '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions) + '</textarea>' +
+    '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
+    '<label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="replace"' + (v.instr_mode === 'replace' ? ' checked' : '') + '> במקום ההנחיות הכלליות</label></div>' +
+    '<p class="err" id="gerr"></p></form>' +
+    (id ? '<div class="section-t">' + ic('users') + ' חברי הקבוצה (' + v.members.length + ')</div>' +
+      '<div class="row" style="margin-bottom:10px"><input id="gadd" list="gphones" dir="ltr" class="grow" placeholder="מספר טלפון להוספה" inputmode="tel"><datalist id="gphones">' +
+      phones.filter((p) => !memberSet.has(p.phone)).map((p) => '<option value="' + esc(p.phone) + '">' + esc(p.name) + '</option>').join('') + '</datalist>' +
+      '<button class="btn" id="gaddb">' + ic('plus') + ' הוספה</button></div>' +
+      (v.members.length ? '<div class="card" style="margin:0">' + v.members.map((m) => '<div class="msg row"><span class="grow">' + phoneLabel(m.phone, m.name) + '</span><button class="btn ghost sm danger" data-rm="' + esc(m.phone) + '">' + ic('x') + ' הוצאה</button></div>').join('') + '</div>'
+        : '<p class="muted small">עדיין אין חברים. מוסיפים כאן, או בחלון של כל טלפון.</p>') : '<p class="hint">אחרי השמירה אפשר להוסיף חברים.</p>'),
+    '<button class="btn primary" id="gsave">' + ic('check') + ' שמירה</button>' +
+    (id ? '<button class="btn" id="greset">' + ic('reset') + ' איפוס המונה המשותף</button><button class="btn danger" id="gdel">' + ic('trash') + ' מחיקת הקבוצה</button>' : ''));
+  wirePer(d);
+  $('#gsave').onclick = async () => {
+    const f = new FormData($('#gfm'));
+    const body = { name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'gp') || null, per_call: f.get('per_call'), music_per_day: f.get('music_per_day'),
+      shared: f.has('shared'), instructions: f.get('instructions'), instr_mode: f.get('instr_mode') };
+    try {
+      const r = await api(id ? 'groups/' + id : 'groups', { method: id ? 'PUT' : 'POST', body });
+      toast('נשמר'); viewGroups().catch(fail);
+      if (!id) openGroup(r.id); else d.close();
+    } catch (e) { $('#gerr').textContent = e.message; }
+  };
+  if (!id) return;
+  const addMember = async () => {
+    try { await api('groups/' + id + '/members', { method: 'POST', body: { phone: $('#gadd').value.trim() } }); toast('נוסף'); openGroup(id); viewGroups().catch(fail); } catch (e) { fail(e); }
+  };
+  $('#gaddb').onclick = addMember;
+  $('#gadd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addMember(); } };
+  $$('[data-rm]', d).forEach((b) => { b.onclick = async () => {
+    try { await api('groups/' + id + '/members/' + encodeURIComponent(b.dataset.rm), { method: 'DELETE' }); toast('הוצא מהקבוצה'); openGroup(id); viewGroups().catch(fail); } catch (e) { fail(e); }
+  }; });
+  $('#greset').onclick = async () => {
+    if (!(await ask({ title: 'איפוס המונה המשותף', text: 'מעכשיו הקבוצה יכולה לשאול שוב את כל המכסה המשותפת. ההיסטוריה נשארת.', ok: 'איפוס' }))) return;
+    try { await api('groups/' + id + '/reset', { method: 'POST' }); toast('המונה אופס'); viewGroups().catch(fail); } catch (e) { fail(e); }
+  };
+  $('#gdel').onclick = async () => {
+    if (!(await ask({ title: 'מחיקת הקבוצה', text: 'החברים יישארו, בלי קבוצה, ויחזרו להגדרות הכלליות או האישיות שלהם.', ok: 'מחיקה', danger: true }))) return;
+    try { await api('groups/' + id, { method: 'DELETE' }); d.close(); toast('הקבוצה נמחקה'); viewGroups().catch(fail); } catch (e) { fail(e); }
   };
 }
 

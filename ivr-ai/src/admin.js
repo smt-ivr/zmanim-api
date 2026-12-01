@@ -2,7 +2,7 @@
 import { changePassword, checkToken, HttpError, login } from './auth.js';
 import {
   all, cleanConfig, DEFAULTS, delSetting, first, geminiKey, getConfig, getKey, getPhone, getSetting, normalizePhone, nowSec,
-  perOk, putSetting, rotateKey, rulesFor, run, saveConfig, todayStart, usedQuestions, windowStart,
+  getGroup, perOk, putSetting, rotateKey, rulesFor, rulesOf, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
 import { AiError, ask, listModels, speak, systemText } from './gemini.js';
 import { checkToken as checkYemot, download, remove, yemotToken, YemotError } from './yemot.js';
@@ -34,11 +34,30 @@ export function extIni(cfg, key, link) {
   return lines.join('\n');
 }
 
+/** Creates (id null) or updates a group from the page's form. */
+export async function saveGroup(env, id, b) {
+  const name = String(b.name ?? '').trim().slice(0, 60);
+  if (!name) throw new HttpError(400, 'חסר שם לקבוצה');
+  const per = b.per ? String(b.per) : null;
+  if (per && !perOk(per)) throw new HttpError(400, 'תקופה לא תקינה');
+  const vals = [name, ['default', 'allowed', 'blocked'].includes(b.status) ? b.status : 'default', optInt(b.max_q, 0, 99999, 'מספר השאלות'), per,
+    optInt(b.per_call, 1, 100, 'מספר השאלות לשיחה'), optInt(b.music_per_day, 0, 1000, 'מספר קטעי המוזיקה'), b.shared ? 1 : 0,
+    String(b.instructions ?? '').trim().slice(0, 8000), b.instr_mode === 'replace' ? 'replace' : 'add', nowSec()];
+  if (id) {
+    if (!(await getGroup(env, id))) throw new HttpError(404, 'הקבוצה לא נמצאה');
+    await run(env, `UPDATE ai_groups SET name = ?, status = ?, max_q = ?, per = ?, per_call = ?, music_per_day = ?, shared = ?, instructions = ?, instr_mode = ?, updated_at = ? WHERE id = ?`, ...vals, id);
+    return { id };
+  }
+  const res = await run(env, `INSERT INTO ai_groups (name, status, max_q, per, per_call, music_per_day, shared, instructions, instr_mode, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...vals, vals[9]);
+  return { id: res.meta.last_row_id };
+}
+
 const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
 
 /** A phone with its effective rules and its use in the current window. */
-async function phoneView(env, cfg, phone, row, stats) {
-  const rules = rulesFor(cfg, row, phone);
+async function phoneView(env, cfg, phone, row, stats, groups = null) {
+  const group = row?.group_id ? (groups ? groups.get(row.group_id) : await getGroup(env, row.group_id)) : null;
+  const rules = rulesFor(cfg, row, phone, group);
   return {
     phone,
     name: row?.name || '',
@@ -48,6 +67,11 @@ async function phoneView(env, cfg, phone, row, stats) {
     per_call: row?.per_call ?? null,
     instructions: row?.instructions || '',
     instr_mode: row?.instr_mode || 'add',
+    group_id: row?.group_id ?? null,
+    group_name: rules.groupName,
+    shared: rules.sharedQ,
+    music_per_day: row?.music_per_day ?? null,
+    eff_music: rules.musicPerDay,
     has_rules: !!row,
     allowed: rules.allowed,
     limit: rules.maxQ,
@@ -120,14 +144,16 @@ const ROUTES = [
 
   ['GET', /^phones$/, async (env) => {
     const cfg = await getConfig(env);
-    const [rows, stats] = await Promise.all([
+    const [rows, stats, groupRows] = await Promise.all([
       all(env, `SELECT * FROM ai_phones`),
       all(env, `SELECT phone, COUNT(*) AS total, MAX(at) AS last_at FROM ai_messages WHERE status = 'ok' GROUP BY phone`),
+      all(env, `SELECT * FROM ai_groups`),
     ]);
+    const groups = new Map(groupRows.map((g) => [g.id, g]));
     const byPhone = new Map(rows.map((r) => [r.phone, r]));
     const st = new Map(stats.map((s) => [s.phone, s]));
     const phones = [...new Set([...byPhone.keys(), ...st.keys()])];
-    const out = await Promise.all(phones.map((p) => phoneView(env, cfg, p, byPhone.get(p), st.get(p))));
+    const out = await Promise.all(phones.map((p) => phoneView(env, cfg, p, byPhone.get(p), st.get(p), groups)));
     out.sort((a, b) => (b.last_at || 0) - (a.last_at || 0) || a.phone.localeCompare(b.phone));
     return json(out);
   }],
@@ -144,12 +170,16 @@ const ROUTES = [
     const per = b.per ? String(b.per) : null;
     if (per && !perOk(per)) throw new HttpError(400, 'תקופה לא תקינה');
     const t = nowSec();
-    await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const groupId = optInt(b.group_id, 1, 1e9, 'הקבוצה');
+    if (groupId && !(await getGroup(env, groupId))) throw new HttpError(400, 'הקבוצה לא נמצאה');
+    await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, group_id, music_per_day, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(phone) DO UPDATE SET name = excluded.name, status = excluded.status, max_q = excluded.max_q, per = excluded.per,
-        per_call = excluded.per_call, instructions = excluded.instructions, instr_mode = excluded.instr_mode, updated_at = excluded.updated_at`,
+        per_call = excluded.per_call, instructions = excluded.instructions, instr_mode = excluded.instr_mode,
+        group_id = excluded.group_id, music_per_day = excluded.music_per_day, updated_at = excluded.updated_at`,
     phone, String(b.name ?? '').trim().slice(0, 80), status, optInt(b.max_q, 0, 99999, 'מספר השאלות'), per,
-    optInt(b.per_call, 1, 100, 'מספר השאלות לשיחה'), String(b.instructions ?? '').trim().slice(0, 8000), b.instr_mode === 'replace' ? 'replace' : 'add', t, t);
+    optInt(b.per_call, 1, 100, 'מספר השאלות לשיחה'), String(b.instructions ?? '').trim().slice(0, 8000), b.instr_mode === 'replace' ? 'replace' : 'add',
+    groupId, optInt(b.music_per_day, 0, 1000, 'מספר קטעי המוזיקה'), t, t);
     return json({ ok: true });
   }],
   ['DELETE', /^phones\/([^/]+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_phones WHERE phone = ?`, phoneParam(m[1])); return json({ ok: true }); }],
@@ -157,6 +187,45 @@ const ROUTES = [
     const phone = phoneParam(m[1]);
     const t = nowSec();
     await run(env, `INSERT INTO ai_phones (phone, reset_at, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET reset_at = excluded.reset_at, updated_at = excluded.updated_at`, phone, t, t, t);
+    return json({ ok: true });
+  }],
+
+  // ---- groups
+  ['GET', /^groups$/, async (env) => {
+    const cfg = await getConfig(env);
+    const rows = await all(env, `SELECT g.*, (SELECT COUNT(*) FROM ai_phones p WHERE p.group_id = g.id) AS members FROM ai_groups g ORDER BY g.name`);
+    // the shared counter of each group, in its current period
+    const out = await Promise.all(rows.map(async (g) => {
+      const rules = rulesFor(cfg, null, `group:${g.id}`, g);
+      const used = g.shared ? await usedQuestions(env, '', { ...rules, sharedQ: true }) : null;
+      return { ...g, shared: !!g.shared, used, eff_max: rules.maxQ, eff_per: rules.per };
+    }));
+    return json(out);
+  }],
+  ['GET', /^groups\/(\d+)$/, async (env, req, url, m) => {
+    const g = await getGroup(env, +m[1]);
+    if (!g) throw new HttpError(404, 'הקבוצה לא נמצאה');
+    const members = await all(env, `SELECT phone, name, status FROM ai_phones WHERE group_id = ? ORDER BY name, phone`, g.id);
+    return json({ ...g, shared: !!g.shared, members });
+  }],
+  ['POST', /^groups$/, async (env, req) => json(await saveGroup(env, null, await body(req)), 201)],
+  ['PUT', /^groups\/(\d+)$/, async (env, req, url, m) => json(await saveGroup(env, +m[1], await body(req)))],
+  ['DELETE', /^groups\/(\d+)$/, async (env, req, url, m) => {
+    await run(env, `UPDATE ai_phones SET group_id = NULL WHERE group_id = ?`, +m[1]);
+    await run(env, `DELETE FROM ai_groups WHERE id = ?`, +m[1]);
+    return json({ ok: true });
+  }],
+  ['POST', /^groups\/(\d+)\/reset$/, async (env, req, url, m) => { await run(env, `UPDATE ai_groups SET reset_at = ? WHERE id = ?`, nowSec(), +m[1]); return json({ ok: true }); }],
+  // members: add (a phone that has no row gets one) or remove
+  ['POST', /^groups\/(\d+)\/members$/, async (env, req, url, m) => {
+    if (!(await getGroup(env, +m[1]))) throw new HttpError(404, 'הקבוצה לא נמצאה');
+    const phone = phoneParam(String((await body(req)).phone ?? ''));
+    const t = nowSec();
+    await run(env, `INSERT INTO ai_phones (phone, group_id, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET group_id = excluded.group_id, updated_at = excluded.updated_at`, phone, +m[1], t, t);
+    return json({ ok: true, phone });
+  }],
+  ['DELETE', /^groups\/(\d+)\/members\/([^/]+)$/, async (env, req, url, m) => {
+    await run(env, `UPDATE ai_phones SET group_id = NULL WHERE phone = ? AND group_id = ?`, phoneParam(m[2]), +m[1]);
     return json({ ok: true });
   }],
 
@@ -189,7 +258,7 @@ const ROUTES = [
     if (!question) throw new HttpError(400, 'כתבו שאלה');
     const cfg = b.config ? cleanConfig(b.config, await getConfig(env)) : await getConfig(env);
     const phone = b.phone ? phoneParam(String(b.phone)) : null;
-    const rules = rulesFor(cfg, phone ? await getPhone(env, phone) : null, phone);
+    const rules = await rulesOf(env, cfg, phone);
     const history = (Array.isArray(b.history) ? b.history : []).slice(-10).map((h) => ({ question: String(h.question ?? ''), answer: String(h.answer ?? '') }));
     const t0 = Date.now();
     try {
