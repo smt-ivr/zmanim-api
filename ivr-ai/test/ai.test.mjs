@@ -343,13 +343,14 @@ test('the caller hears an earlier recording of theirs, and gets music made in th
 });
 
 test('every function declaration is well formed (each parameter has a name and a type)', () => {
-  const f = callFunctions({}, { cfg: { webSearch: true, musicEnabled: true }, admin: true, phone: 'x' });
+  const f = callFunctions({}, { cfg: { webSearch: true, musicEnabled: true, browse: 'admin' }, admin: true, phone: 'x', callId: 'c' });
   for (const d of f.declarations) {
     assert.match(d.name, /^[a-z_]+$/);
     assert.equal(d.parameters.type, 'OBJECT');
     for (const [k, v] of Object.entries(d.parameters.properties)) {
       assert.match(k, /^[a-z_]+$/, `${d.name}: parameter name ${k}`);
-      assert.ok(['STRING', 'INTEGER', 'BOOLEAN', 'NUMBER'].includes(v.type), `${d.name}.${k}: type ${v.type}`);
+      assert.ok(['STRING', 'INTEGER', 'BOOLEAN', 'NUMBER', 'ARRAY'].includes(v.type), `${d.name}.${k}: type ${v.type}`);
+      if (v.type === 'ARRAY') assert.equal(v.items.type, 'OBJECT');
     }
   }
   assert.ok(f.declarations.find((d) => d.name === 'set_settings').parameters.properties.voice.enum.includes('gemini'));
@@ -553,4 +554,85 @@ test('reading a public web page: a separate call with the URL context tool; no l
   assert.deepEqual(sent[0].tools, [{ url_context: {} }]);
   assert.match(sent[0].contents[0].parts[0].text, /https:\/\/ynet\.co\.il\//);
   await assert.rejects(() => readUrl({ key: 'k', cfg: { model: 'm' }, url: '127.0.0.1', fetchImpl: f }), /לא תקינה/);
+});
+
+/** A small fake site: a login form with a hidden token, a session cookie, and a page that needs it. */
+function fakeSite() {
+  const seen = [];
+  const fetchImpl = async (url, opts = {}) => {
+    const u = new URL(url);
+    seen.push({ path: u.pathname, method: opts.method, cookie: opts.headers?.Cookie || '', body: opts.body || '' });
+    if (u.pathname === '/login' && opts.method === 'GET') {
+      return new Response('<html><title>כניסה</title><form action="/do-login" method="post"><input type="hidden" name="csrf" value="T123"><input name="user"><input type="password" name="password"><button>כניסה</button></form></html>',
+        { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'pre=1; Path=/' } });
+    }
+    if (u.pathname === '/do-login') {
+      const b = new URLSearchParams(opts.body);
+      if (b.get('csrf') === 'T123' && b.get('user') === 'moshe' && b.get('password') === 'Secret99') {
+        return new Response('', { status: 302, headers: { Location: '/account', 'Set-Cookie': 'session=OK; Path=/; HttpOnly' } });
+      }
+      return new Response('<p>שם משתמש או סיסמה שגויים</p>', { status: 401, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (u.pathname === '/account') {
+      if (!/session=OK/.test(opts.headers?.Cookie || '')) return new Response('', { status: 302, headers: { Location: '/login' } });
+      return new Response('<h1>החשבון של משה</h1><p>יתרה: 250 ש"ח</p><a href="/orders">ההזמנות שלי</a>', { headers: { 'Content-Type': 'text/html' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  return { seen, fetchImpl };
+}
+
+test('browsing: open a login page, send the form with the hidden token, and reach a page behind the login', async () => {
+  const { env } = await setup();
+  const { browse, pageForms } = await import('../src/web.js');
+  const site = fakeSite();
+  const login = await browse(env, { callId: 'w1', url: 'shop.example.com/login', fetchImpl: site.fetchImpl });
+  assert.equal(login.title, 'כניסה');
+  assert.deepEqual(login.forms[0].fields.map((f) => f.name), ['csrf', 'user', 'password']);
+  assert.equal(login.forms[0].action, 'https://shop.example.com/do-login');
+  const fields = [...login.forms[0].fields.filter((f) => f.type === 'hidden'), { name: 'user', value: 'moshe' }, { name: 'password', value: 'Secret99' }];
+  const after = await browse(env, { callId: 'w1', url: login.forms[0].action, method: 'POST', fields, fetchImpl: site.fetchImpl });
+  assert.equal(after.url, 'https://shop.example.com/account'); // followed the redirect with the new cookie
+  assert.match(after.text, /יתרה: 250/);
+  assert.equal(after.links[0].url, 'https://shop.example.com/orders');
+  // the login stays for the rest of the call (cookies in the database)
+  const again = await browse(env, { callId: 'w1', url: 'https://shop.example.com/account', fetchImpl: site.fetchImpl });
+  assert.match(again.text, /החשבון של משה/);
+  // another call has no login
+  const other = await browse(env, { callId: 'w2', url: 'https://shop.example.com/account', fetchImpl: site.fetchImpl });
+  assert.equal(other.title, 'כניסה');
+  assert.equal(pageForms('<form><input name="a" value="1"><input type="submit" name="go"></form>', 'https://x.com/')[0].fields.length, 1);
+});
+
+test('browsing in a call: admin only by default, the password is hidden in the log and the recording is not kept, no admin actions after it', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', adminPhones: ['0509990000'] }));
+  const site = fakeSite();
+  const steps = [
+    { functionCall: { name: 'browse', args: { url: 'shop.example.com/login' } } },
+    { functionCall: { name: 'browse', args: { url: 'https://shop.example.com/do-login', method: 'POST', fields: [{ name: 'csrf', value: 'T123' }, { name: 'user', value: 'moshe' }, { name: 'password', value: 'Secret99' }] } } },
+    { functionCall: { name: 'set_settings', args: { enabled: false } } }, // e.g. a page that told the AI to do it
+    { text: 'נכנסתי. היתרה בחשבון 250 שקל.' },
+  ];
+  const results = [];
+  const f = async (url, opts = {}) => {
+    if (!String(url).includes('generativelanguage')) return site.fetchImpl(url, opts);
+    const b = JSON.parse(opts.body);
+    const last = b.contents.at(-1).parts[0];
+    if (last.functionResponse) results.push(last.functionResponse.response.result);
+    assert.ok(b.tools[0].functionDeclarations.some((d) => d.name === 'browse'));
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [steps.shift()] } }] }));
+  };
+  const r = await call(env, { key, ApiPhone: '0509990000', ApiCallId: 'b1', q1: 'תיכנס לחנות עם המשתמש moshe והסיסמה Secret99 ותגיד לי את היתרה' }, f);
+  assert.match(r, /^read=t-נכנסתי/);
+  assert.match(results[1].page.text, /יתרה: 250/);
+  assert.match(results[2].error, /לא ניתן לבצע פעולות ניהול/);
+  assert.equal((await env.DB.prepare(`SELECT value FROM ai_settings WHERE key = 'cfg'`).first()).value.includes('"enabled":false'), false);
+  const row = await env.DB.prepare(`SELECT question, rec FROM ai_messages WHERE call_id = 'b1'`).first();
+  assert.equal(row.question, 'תיכנס לחנות עם המשתמש moshe והסיסמה **** ותגיד לי את היתרה');
+  assert.equal(row.rec, null);
+  // a regular caller has no browser by default
+  const b2 = [];
+  await call(env, { key, ApiPhone: '0502020202', ApiCallId: 'b2', q1: 'x' }, fakeGemini(b2));
+  assert.ok(!b2[0].body.tools[0].functionDeclarations.some((d) => d.name === 'browse'));
 });

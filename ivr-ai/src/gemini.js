@@ -127,7 +127,7 @@ export async function ask({ key, cfg, instructions, question, audio = null, hist
     const cand = data.candidates?.[0];
     const parts = cand?.content?.parts || [];
     const calls = parts.filter((p) => p.functionCall);
-    if (calls.length && functions && round < 4) {
+    if (calls.length && functions && round < (functions.rounds || 4)) {
       contents.push(cand.content); // as sent (keeps the model's thought signatures)
       const responses = [];
       for (const { functionCall: fc } of calls) {

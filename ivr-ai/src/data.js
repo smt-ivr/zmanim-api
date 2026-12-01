@@ -47,6 +47,8 @@ export const SCHEMA = [
     restart INTEGER NOT NULL DEFAULT 0,       -- 1 = the next request is Yemot entering the extension again
     at INTEGER NOT NULL
   )`,
+  // The browser's cookies per call (a login stays for the rest of the call; deleted after a day).
+  `CREATE TABLE IF NOT EXISTS ai_web (call_id TEXT PRIMARY KEY, cookies TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Every question and answer (also the history the AI sees within a call).
   `CREATE TABLE IF NOT EXISTS ai_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,6 +166,7 @@ export const DEFAULTS = {
   musicPerDay: 3,
   musicVocals: 'both',     // none = instrumental only | male = men only | both = men, or a woman when the caller asks for it         // pieces per phone per day (admins: no limit)
   searchModel: 'gemini-3.5-flash-lite', // a fast model for web searches (falls back to the answer model)
+  browse: 'admin',        // browsing sites with forms and logins: off | admin (admin phones only) | all
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],
   adminName: '',          // who callers are told to ask for admin actions ("ask …")        // phones that may give admin commands by voice, and are not limited
@@ -211,6 +214,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     musicPerDay: int(c.musicPerDay, 0, 100, base.musicPerDay),
     musicVocals: ['none', 'male', 'both'].includes(c.musicVocals) ? c.musicVocals : base.musicVocals,
     searchModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.searchModel ?? '')) ? String(c.searchModel) : base.searchModel,
+    browse: ['off', 'admin', 'all'].includes(c.browse) ? c.browse : base.browse,
     webSearch: bool(c.webSearch, base.webSearch),
     adminName: text(c.adminName, 40, base.adminName),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,

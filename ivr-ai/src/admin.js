@@ -262,9 +262,9 @@ const ROUTES = [
     const history = (Array.isArray(b.history) ? b.history : []).slice(-10).map((h) => ({ question: String(h.question ?? ''), answer: String(h.answer ?? '') }));
     const t0 = Date.now();
     try {
-      const instructions = [rules.instructions, CALL_NOTE, rules.admin ? ADMIN_NOTE : userNote(cfg)].filter(Boolean).join('\n\n');
       const key = await geminiKey(env);
-      const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: phone || 'test', ctx: ctx.ctx, fetchImpl: ctx.fetchImpl });
+      const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: phone || 'test', ctx: ctx.ctx, callId: `test-${Date.now()}`, fetchImpl: ctx.fetchImpl });
+      const instructions = [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg)].filter(Boolean).join('\n\n');
       const r = await ask({ key, cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, functions: fns });
       return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(instructions, cfg), actions: r.actions, allowed: rules.allowed });
     } catch (e) {
