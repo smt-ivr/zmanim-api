@@ -7,6 +7,7 @@
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
 import { ask, speak } from './gemini.js';
+import { forgetJar } from './web.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -166,14 +167,14 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
     const r = await ask({
       key, cfg, question: value, audio, history, fetchImpl: c.fetchImpl,
-      instructions: [rules.instructions, CALL_NOTE, rules.admin ? ADMIN_NOTE : userNote(cfg), account].filter(Boolean).join('\n\n'),
+      instructions: [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), account].filter(Boolean).join('\n\n'),
       functions: fns,
     });
     const question = record ? r.question : value;
@@ -183,7 +184,10 @@ async function onQuestion(c, { n, value }) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
   }
-  const keep = record && cfg.keepRecordings && row.status !== 'empty';
+  // a login was sent: hide what the caller said (password …) in the log, and keep no recording of it
+  const secrets = [...new Set(fns.state.secrets)].sort((a, b) => b.length - a.length);
+  for (const s of secrets) for (const k of ['question', 'answer']) row[k] = String(row[k] ?? '').split(s).join('****');
+  const keep = record && cfg.keepRecordings && row.status !== 'empty' && !secrets.length;
   if (record && token && !keep) await remove(token, path, c.fetchImpl);
   await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at, rec, speaker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec(), keep ? path : null, row.speaker || null);
@@ -235,6 +239,7 @@ async function hangup(env, p, fetchImpl) {
   try {
     await init(env);
     if (!p.key || p.key !== (await getKey(env)) || !p.ApiCallId) return;
+    await forgetJar(env, String(p.ApiCallId)); // the browser's login ends with the call
     const q = lastQuestion(p);
     const token = await yemotToken(env);
     if (!q || !token) return;
