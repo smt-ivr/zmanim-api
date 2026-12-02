@@ -5,7 +5,7 @@ import {
   getGroup, perOk, putSetting, rotateKey, rulesFor, rulesOf, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
 import { AiError, ask, listModels, speak, systemText } from './gemini.js';
-import { checkToken as checkYemot, download, remove, yemotToken, YemotError } from './yemot.js';
+import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotError } from './yemot.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -294,6 +294,31 @@ const ROUTES = [
       const audio = await speak({ key: await geminiKey(env), cfg, text, fetchImpl: ctx.fetchImpl });
       return new Response(audio, { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' } });
     } catch (e) { if (e instanceof AiError) throw new HttpError(502, e.message); throw e; }
+  }],
+  // Audio from free text: the request (how to say it, and what) goes as is to a Gemini voice model, which
+  // takes instructions about voice, pace and pronunciation together with the text. Optionally uploaded to Yemot.
+  ['POST', /^audio$/, async (env, req, url, m, ctx) => {
+    const b = await body(req);
+    const prompt = String(b.prompt ?? '').trim().slice(0, 8000);
+    if (!prompt) throw new HttpError(400, 'כתבו מה ליצור');
+    const cfg = cleanConfig({ ttsVoice: b.voice, ttsModel: b.model }, await getConfig(env));
+    // Yemot: a folder like "1" or "1/2" and a file name like "000" (letters, digits, - and _), checked before generating
+    const folder = String(b.folder ?? '').trim().replace(/^\/+|\/+$/g, '');
+    const name = String(b.name ?? '').trim() || '000';
+    const toYemot = !!(folder || String(b.name ?? '').trim());
+    if (folder && (!/^[\w\-/]{1,100}$/.test(folder) || folder.includes('..'))) throw new HttpError(400, 'שם תיקייה לא תקין');
+    if (toYemot && !/^[\w\-]{1,60}$/.test(name)) throw new HttpError(400, 'שם קובץ לא תקין');
+    let audio;
+    try { audio = await speak({ key: await geminiKey(env), cfg, text: prompt, fetchImpl: ctx.fetchImpl, timeoutMs: 110000 }); }
+    catch (e) { if (e instanceof AiError) throw new HttpError(502, e.message); throw e; }
+    const headers = { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' };
+    if (toYemot) {
+      try {
+        const path = await upload(await yemotToken(env), `/${folder ? `${folder}/` : ''}${name}`, audio, ctx.fetchImpl);
+        headers['X-Yemot-Path'] = encodeURIComponent(path);
+      } catch (e) { if (e instanceof YemotError) throw new HttpError(502, e.message); throw e; }
+    }
+    return new Response(audio, { headers });
   }],
   ['GET', /^media$/, async (env) => json(await all(env, `SELECT m.*, p.name FROM ai_media m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 100`))],
   ['GET', /^media\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {
