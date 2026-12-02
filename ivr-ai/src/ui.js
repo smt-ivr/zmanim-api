@@ -679,6 +679,7 @@ async function viewRules() {
 
 // ------------------------------------------------------------------ test
 const testChat = [];
+let testSession = 's' + Date.now(); // one browser per test conversation, closed on "new conversation"
 async function viewTest() {
   const main = $('#main');
   const draw = () => {
@@ -692,7 +693,10 @@ async function viewTest() {
     '<form id="tf" class="row"><input id="tq" class="grow" placeholder="השאלה, כמו שהמתקשר היה אומר אותה" autocomplete="off"><button class="btn primary">' + ic('send') + ' שליחה</button></form>' +
     '<p class="hint">הבדיקה לא נרשמת בשיחות ולא נספרת במכסה. עם מספר טלפון, נשלחות גם ההנחיות האישיות שלו. <button class="link" id="tsys">מה נשלח ל-AI?</button></p></div></div>';
   draw();
-  $('#tclear').onclick = () => { testChat.length = 0; draw(); };
+  $('#tclear').onclick = () => {
+    api('test/end', { method: 'POST', body: { session: testSession } }).catch(() => {});
+    testSession = 's' + Date.now(); testChat.length = 0; draw();
+  };
   $('#tph').onchange = (e) => store.set('ai_test_phone', e.target.value.trim() || null);
   let lastSystem = '';
   $('#tsys').onclick = () => dialog(ic('info') + ' ההוראות שנשלחות ל-Gemini', lastSystem ? '<pre style="direction:rtl;text-align:right">' + esc(lastSystem) + '</pre>' : '<p class="muted">שלחו שאלה קודם.</p>');
@@ -705,7 +709,7 @@ async function viewTest() {
     const item = { question, answer: null };
     testChat.push(item); draw();
     try {
-      const r = await api('test', { method: 'POST', body: { question, history, phone: $('#tph').value.trim() || null } });
+      const r = await api('test', { method: 'POST', body: { question, history, phone: $('#tph').value.trim() || null, session: testSession } });
       Object.assign(item, { answer: r.answer + ((r.actions || []).length ? '\n\n[בוצע: ' + r.actions.map((x) => x.name).join(', ') + ']' : ''), ms: r.ms }); lastSystem = r.system;
       if (r.allowed === false) toast('שימו לב: למספר הזה אין הרשאה בשלוחה', true);
     } catch (err) { item.error = err.message; }
