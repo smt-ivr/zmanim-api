@@ -636,3 +636,27 @@ test('browsing in a call: admin only by default, the password is hidden in the l
   await call(env, { key, ApiPhone: '0502020202', ApiCallId: 'b2', q1: 'x' }, fakeGemini(b2));
   assert.ok(!b2[0].body.tools[0].functionDeclarations.some((d) => d.name === 'browse'));
 });
+
+test('audio from free text: the request goes as is to the voice model; optionally uploaded to Yemot', async () => {
+  const { env } = await setup();
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  const token = await loginToken(env);
+  const seen = [];
+  const f = async (url, opts = {}) => {
+    const u = String(url); seen.push(u);
+    if (u.includes('UploadFile')) return new Response(JSON.stringify({ responseStatus: 'OK', path: opts.body.get('path') }));
+    const b = JSON.parse(opts.body);
+    assert.equal(b.contents[0].parts[0].text, 'הקרא לאט: שלום');
+    assert.equal(b.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: 'AAAA' } }] } }] }));
+  };
+  const req = (body) => handleAdmin(new Request('https://x/api/audio', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, 'audio', { fetchImpl: f });
+  const r1 = await req({ prompt: 'הקרא לאט: שלום', voice: 'Charon' });
+  assert.equal(r1.headers.get('Content-Type'), 'audio/wav');
+  assert.equal(r1.headers.get('X-Yemot-Path'), null);
+  const r2 = await req({ prompt: 'הקרא לאט: שלום', voice: 'Charon', folder: '1/2', name: '000' });
+  assert.equal(decodeURIComponent(r2.headers.get('X-Yemot-Path')), '/1/2/000');
+  assert.ok(seen.some((u) => u.includes('UploadFile')));
+  assert.equal((await req({ prompt: '' })).status, 400);
+  assert.equal((await req({ prompt: 'x', folder: '../etc' })).status, 400);
+});
