@@ -47,6 +47,8 @@ export const SCHEMA = [
     restart INTEGER NOT NULL DEFAULT 0,       -- 1 = the next request is Yemot entering the extension again
     at INTEGER NOT NULL
   )`,
+  // The real browser of a call (its Browser Rendering session, reconnected on every question).
+  `CREATE TABLE IF NOT EXISTS ai_browser (call_id TEXT PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL)`,
   // The browser's cookies per call (a login stays for the rest of the call; deleted after a day).
   `CREATE TABLE IF NOT EXISTS ai_web (call_id TEXT PRIMARY KEY, cookies TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Every question and answer (also the history the AI sees within a call).
