@@ -85,7 +85,7 @@ function snapshotInPage(maxText) {
 }
 
 async function settle(page) {
-  await Promise.race([page.waitForNetworkIdle({ idleTime: 500, timeout: 6000 }).catch(() => {}), new Promise((r) => setTimeout(r, 6000))]);
+  await Promise.race([page.waitForNetworkIdle({ idleTime: 400, timeout: 3500 }).catch(() => {}), new Promise((r) => setTimeout(r, 3500))]);
 }
 
 /**
