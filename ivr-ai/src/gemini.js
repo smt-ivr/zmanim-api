@@ -178,6 +178,42 @@ export async function listModels(key, fetchImpl = fetch) {
 /** Male voices of Gemini's text-to-speech models. */
 export const VOICES = ['Orus', 'Charon', 'Puck', 'Fenrir', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Algenib', 'Rasalgethi', 'Alnilam', 'Schedar', 'Achird', 'Zubenelgenubi', 'Sadachbia', 'Sadaltager'];
 
+/** Every voice of Gemini's text-to-speech: [name, man/woman, what it sounds like (Google's descriptions)]. */
+export const VOICE_INFO = [
+  ['Orus', 'גבר', 'יציב ובטוח'], ['Charon', 'גבר', 'מסביר, אינפורמטיבי'], ['Puck', 'גבר', 'עליז ונמרץ'], ['Fenrir', 'גבר', 'נלהב'],
+  ['Enceladus', 'גבר', 'רך, נושם'], ['Iapetus', 'גבר', 'צלול וברור'], ['Umbriel', 'גבר', 'נינוח'], ['Algieba', 'גבר', 'חלק ונעים'],
+  ['Algenib', 'גבר', 'עמוק, מחוספס'], ['Rasalgethi', 'גבר', 'מסביר'], ['Alnilam', 'גבר', 'יציב'], ['Schedar', 'גבר', 'שקול ומאוזן'],
+  ['Achird', 'גבר', 'ידידותי וחם'], ['Zubenelgenubi', 'גבר', 'יומיומי, לא רשמי'], ['Sadachbia', 'גבר', 'חי ותוסס'], ['Sadaltager', 'גבר', 'בקיא, סמכותי'],
+  ['Zephyr', 'אישה', 'בהיר'], ['Kore', 'אישה', 'יציב'], ['Leda', 'אישה', 'צעיר'], ['Aoede', 'אישה', 'קליל'],
+  ['Callirrhoe', 'אישה', 'נינוח'], ['Autonoe', 'אישה', 'בהיר'], ['Despina', 'אישה', 'חלק'], ['Erinome', 'אישה', 'צלול'],
+  ['Laomedeia', 'אישה', 'עליז'], ['Achernar', 'אישה', 'רך'], ['Gacrux', 'אישה', 'בוגר'], ['Pulcherrima', 'אישה', 'בוטח'],
+  ['Vindemiatrix', 'אישה', 'עדין'], ['Sulafat', 'אישה', 'חם'],
+];
+
+/**
+ * Picks the voice that fits a written request ("a warm, deep man's voice …"). A man's voice unless the request
+ * asks for a woman's. Returns a voice name (the default voice when anything fails).
+ */
+export async function pickVoice({ key, cfg, prompt, fetchImpl = fetch }) {
+  const list = VOICE_INFO.map(([n, g, d]) => `${n}: ${g}, ${d}`).join('\n');
+  try {
+    const res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.searchModel || cfg.model) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: `בחר את הקול המתאים ביותר לבקשה מתוך הרשימה. קול של גבר, אלא אם הבקשה מבקשת במפורש קול של אישה. החזר רק את שם הקול, בלי שום מילה נוספת.\n${list}` }] },
+        contents: [{ role: 'user', parts: [{ text: String(prompt).slice(0, 2000) }] }],
+        generationConfig: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await res.json().catch(() => ({}));
+    const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+    const found = VOICE_INFO.find(([n]) => new RegExp(`\\b${n}\\b`, 'i').test(text));
+    return found ? found[0] : cfg.ttsVoice;
+  } catch { return cfg.ttsVoice; }
+}
+
 /** PCM 16-bit mono -> a WAV file. */
 export function wav(pcm, rate) {
   const data = new Uint8Array(pcm);

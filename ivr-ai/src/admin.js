@@ -4,7 +4,7 @@ import {
   all, cleanConfig, DEFAULTS, delSetting, first, geminiKey, getConfig, getKey, getPhone, getSetting, normalizePhone, nowSec,
   getGroup, perOk, putSetting, rotateKey, rulesFor, rulesOf, run, saveConfig, todayStart, usedQuestions, windowStart,
 } from './data.js';
-import { AiError, ask, listModels, speak, systemText } from './gemini.js';
+import { AiError, ask, listModels, pickVoice, speak, systemText, VOICE_INFO } from './gemini.js';
 import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotError } from './yemot.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 
@@ -301,7 +301,10 @@ const ROUTES = [
     const b = await body(req);
     const prompt = String(b.prompt ?? '').trim().slice(0, 8000);
     if (!prompt) throw new HttpError(400, 'כתבו מה ליצור');
-    const cfg = cleanConfig({ ttsVoice: b.voice, ttsModel: b.model }, await getConfig(env));
+    const base = await getConfig(env);
+    // "auto": the voice that fits what the request says ("a warm man's voice …")
+    const voice = b.voice === 'auto' ? await pickVoice({ key: await geminiKey(env), cfg: base, prompt, fetchImpl: ctx.fetchImpl }) : b.voice;
+    const cfg = cleanConfig({ ttsVoice: voice, ttsModel: b.model }, base);
     // Yemot: a folder like "1" or "1/2" and a file name like "000" (letters, digits, - and _), checked before generating
     const folder = String(b.folder ?? '').trim().replace(/^\/+|\/+$/g, '');
     const name = String(b.name ?? '').trim() || '000';
@@ -311,7 +314,7 @@ const ROUTES = [
     let audio;
     try { audio = await speak({ key: await geminiKey(env), cfg, text: prompt, fetchImpl: ctx.fetchImpl, timeoutMs: 110000 }); }
     catch (e) { if (e instanceof AiError) throw new HttpError(502, e.message); throw e; }
-    const headers = { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' };
+    const headers = { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store', 'X-Voice': cfg.ttsVoice };
     if (toYemot) {
       try {
         const path = await upload(await yemotToken(env), `/${folder ? `${folder}/` : ''}${name}`, audio, ctx.fetchImpl);
@@ -320,6 +323,7 @@ const ROUTES = [
     }
     return new Response(audio, { headers });
   }],
+  ['GET', /^voices$/, async () => json(VOICE_INFO.map(([name, gender, sound]) => ({ name, gender, sound })))],
   ['GET', /^media$/, async (env) => json(await all(env, `SELECT m.*, p.name FROM ai_media m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 100`))],
   ['GET', /^media\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {
     const row = await first(env, `SELECT path FROM ai_media WHERE id = ? AND status = 'ready'`, +m[1]);
