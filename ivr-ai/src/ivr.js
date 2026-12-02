@@ -8,6 +8,7 @@
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
 import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
+import { closeBrowser } from './browser.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -240,6 +241,7 @@ async function hangup(env, p, fetchImpl) {
     await init(env);
     if (!p.key || p.key !== (await getKey(env)) || !p.ApiCallId) return;
     await forgetJar(env, String(p.ApiCallId)); // the browser's login ends with the call
+    await closeBrowser(env, String(p.ApiCallId)).catch(() => {});
     const q = lastQuestion(p);
     const token = await yemotToken(env);
     if (!q || !token) return;
