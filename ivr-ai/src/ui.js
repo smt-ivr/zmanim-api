@@ -715,14 +715,17 @@ async function viewTest() {
 
 // ------------------------------------------------------------------ audio from free text
 async function viewAudio() {
-  const { config: c } = await api('config');
+  const [{ config: c }, voices] = await Promise.all([api('config'), api('voices')]);
   const draft = store.get('ai_audio_prompt') || '';
   const main = $('#main');
   main.innerHTML = '<div class="card"><div class="card-h"><h3>' + ic('chat') + ' יצירת קטע אודיו</h3></div><div class="card-b">' +
-    '<p class="hint" style="margin-top:0">כתבו בחופשיות מה ליצור: איך לומר (קול, קצב, הגייה, הפסקות) ואת הטקסט להקראה. הכל נשלח כמו שהוא למודל הקול של Gemini.</p>' +
+    '<p class="hint" style="margin-top:0">כתבו בחופשיות מה ליצור: איך לומר (קול, קצב, הגייה, הפסקות) ואת הטקסט להקראה. הכל נשלח כמו שהוא למודל הקול של Gemini. בקול "אוטומטי" נבחר הקול שמתאים למה שכתבתם (למשל "קול גברי חם"), ואחרת הקול שבוחרים ברשימה.</p>' +
     '<textarea id="aprompt" rows="12" maxlength="8000" placeholder="למשל: הקרא בקול חם ואיטי את הטקסט הבא: ...">' + esc(draft) + '</textarea>' +
     '<div class="grid2" style="margin-top:12px">' +
-    '<label class="f">קול<select id="avoice" dir="ltr">' + ['Orus', 'Charon', 'Puck', 'Fenrir', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Algenib', 'Rasalgethi', 'Alnilam', 'Schedar', 'Achird', 'Zubenelgenubi', 'Sadachbia', 'Sadaltager'].map((v) => '<option' + (c.ttsVoice === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
+    '<label class="f">קול<select id="avoice">' + '<option value="auto">אוטומטי: לפי מה שכתוב בבקשה</option>' +
+      '<optgroup label="קולות גברים">' + voices.filter((v) => v.gender === 'גבר').map((v) => '<option value="' + v.name + '"' + (store.get('ai_audio_voice') === v.name ? ' selected' : '') + '>' + v.name + ' · ' + esc(v.sound) + '</option>').join('') + '</optgroup>' +
+      '<optgroup label="קולות נשים">' + voices.filter((v) => v.gender === 'אישה').map((v) => '<option value="' + v.name + '"' + (store.get('ai_audio_voice') === v.name ? ' selected' : '') + '>' + v.name + ' · ' + esc(v.sound) + '</option>').join('') + '</optgroup>' +
+      '</select></label>' +
     '<label class="f">מודל הקול<input id="amodel" dir="ltr" value="' + esc(c.ttsModel) + '"></label>' +
     '</div><div class="section-t">' + ic('phone') + ' העלאה לימות המשיח <span class="muted small" style="font-weight:400">לא חובה: ריק = רק יצירה והורדה</span></div><div class="grid2">' +
     '<label class="f">תיקייה (שלוחה), למשל 1 או 1/2<input id="afolder" dir="ltr" value="' + esc(store.get('ai_audio_folder') || '') + '"></label>' +
@@ -730,6 +733,8 @@ async function viewAudio() {
     '</div><div class="row" style="margin-top:14px"><button class="btn primary" id="ago">' + ic('spark') + ' צור</button><span class="muted small" id="astate"></span></div>' +
     '<div id="aout" style="margin-top:14px"></div></div></div>';
   $('#aprompt').oninput = (e) => store.set('ai_audio_prompt', e.target.value);
+  if (!store.get('ai_audio_voice')) $('#avoice').value = 'auto';
+  $('#avoice').onchange = (e) => store.set('ai_audio_voice', e.target.value);
   $('#ago').onclick = async () => {
     const btn = $('#ago');
     const prompt = $('#aprompt').value.trim();
@@ -745,9 +750,11 @@ async function viewAudio() {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const up = res.headers.get('X-Yemot-Path');
+      const used = voices.find((v) => v.name === res.headers.get('X-Voice'));
       $('#aout').innerHTML = '<audio controls src="' + url + '" style="width:100%"></audio>' +
         '<div class="row" style="margin-top:8px"><a class="btn" href="' + url + '" download="audio.wav">' + ic('copy') + ' הורדה</a>' +
         (up ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' הועלה לימות המשיח: ' + esc(decodeURIComponent(up)) + '</span>' : '') +
+        (used ? '<span class="chip">' + esc(used.name + ' · ' + used.gender + ', ' + used.sound) + '</span>' : '') +
         '<span class="muted small">' + ((Date.now() - t0) / 1000).toFixed(1) + ' שנ׳</span></div>';
       $('#astate').textContent = '';
       $('#aout audio').play().catch(() => {});

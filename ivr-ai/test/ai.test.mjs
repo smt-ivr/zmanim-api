@@ -660,3 +660,21 @@ test('audio from free text: the request goes as is to the voice model; optionall
   assert.equal((await req({ prompt: '' })).status, 400);
   assert.equal((await req({ prompt: 'x', folder: '../etc' })).status, 400);
 });
+
+test('the voice for an audio request: chosen from the list, or picked automatically from what the request says', async () => {
+  const { env } = await setup();
+  const token = await loginToken(env);
+  const voices = (await admin(env, 'GET', 'voices', null, token)).data;
+  assert.equal(voices.length, 30);
+  assert.deepEqual(voices.find((v) => v.name === 'Orus'), { name: 'Orus', gender: 'גבר', sound: 'יציב ובטוח' });
+  const seen = [];
+  const f = async (url, opts = {}) => {
+    const b = JSON.parse(opts.body); seen.push(b);
+    if (!b.generationConfig?.speechConfig) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Achird' }] } }] })); // the voice picker
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: 'AAAA' } }] } }] }));
+  };
+  const r = await handleAdmin(new Request('https://x/api/audio', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'קול גברי חם וידידותי: שלום', voice: 'auto' }) }), env, 'audio', { fetchImpl: f });
+  assert.equal(r.headers.get('X-Voice'), 'Achird');
+  assert.equal(seen.at(-1).generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Achird');
+  assert.match(seen[0].systemInstruction.parts[0].text, /קול של גבר, אלא אם הבקשה מבקשת במפורש קול של אישה/);
+});
