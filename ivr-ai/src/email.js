@@ -6,6 +6,20 @@ import { ask, nowText } from './gemini.js';
 import { fileTools, FILE_NOTE } from './tools.js';
 import { systemFor } from './files.js';
 
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** The AI line's own mail design: a small card, right to left. */
+export function replyHtml(text, systemName) {
+  const body = String(text).split(/\n{2,}/).map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+  return `<!doctype html><html lang="he" dir="rtl"><body style="margin:0;background:#eef4f5;font-family:Arial,'Noto Sans Hebrew',sans-serif;color:#13232a">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #d7e6e8">
+<tr><td style="background:linear-gradient(135deg,#0f7a8a,#1795a8);padding:18px 22px;color:#fff;font-size:18px;font-weight:bold">&#10022; שיחה עם AI</td></tr>
+<tr><td style="padding:22px;font-size:15px;line-height:1.7;text-align:right">${body}</td></tr>
+<tr><td style="padding:12px 22px;background:#f5fafb;color:#5f7880;font-size:12px;text-align:right">תשובה אוטומטית לבקשה במייל · המערכת: ${esc(systemName)}</td></tr>
+</table></td></tr></table></body></html>`;
+}
+
 const AUDIO = /^audio\/|application\/ogg|video\/(mp4|3gpp)/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|amr|wma|flac|3gp|mp4)$/i;
 
@@ -40,6 +54,11 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   } catch (e) {
     answer = `הבקשה לא בוצעה: ${e?.message || e}`;
   }
-  if (reply) await reply(from, `Re: ${parsed.subject || 'הבקשה שלך'}`, answer).catch((e) => console.error('[ivr-ai] mail reply', e?.message || e));
+  if (reply) {
+    const subject = `Re: ${parsed.subject || 'הבקשה שלך'}`;
+    const headers = parsed.messageId ? { 'In-Reply-To': parsed.messageId, References: parsed.messageId } : undefined;
+    await reply({ to: from, subject, html: replyHtml(answer, system.name), text: `${answer}\n\n--\nשיחה עם AI · ${system.name}`, headers })
+      .catch((e) => console.error('[ivr-ai] mail reply', e?.message || e));
+  }
   return { status: 'done', detail: answer.slice(0, 200) };
 }

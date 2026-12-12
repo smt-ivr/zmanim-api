@@ -9,7 +9,7 @@ import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhon
 import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
-import { recentTakes, saveTake, systemFor } from './files.js';
+import { playCopy, recentTakes, saveTake, systemFor } from './files.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -266,6 +266,8 @@ async function hangup(env, p, fetchImpl) {
     await init(env);
     if (!p.key || p.key !== (await getKey(env)) || !p.ApiCallId) return;
     await forgetJar(env, String(p.ApiCallId)); // the browser's login ends with the call
+    const own = await yemotToken(env);
+    if (own) await remove(own, `${playCopy(p.ApiCallId)}.wav`, fetchImpl); // a file copied from another system to play
     await closeBrowser(env, String(p.ApiCallId)).catch(() => {});
     const q = lastQuestion(p);
     const token = await yemotToken(env);

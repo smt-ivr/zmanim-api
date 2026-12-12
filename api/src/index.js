@@ -4,7 +4,7 @@ import { handle as ivrMinutes } from '../../ivr-minutes/src/index.js';
 import { handle as ivrAi } from '../../ivr-ai/src/index.js';
 import { handleEmail as ivrAiEmail } from '../../ivr-ai/src/email.js';
 import PostalMime from './vendor/postal-mime/postal-mime.js';
-import { mailReady, sendMail } from './mail.js';
+import { mailReady, sendMailAs } from './mail.js';
 import { authenticate, cleanup, requireAdmin, requirePerm, requireSuper } from './auth.js';
 import { HttpError, errorResponse, json } from './http.js';
 import { Router } from './router.js';
@@ -208,11 +208,12 @@ async function aiMail(message, env, ctx) {
   const p = await PostalMime.parse(message.raw);
   const from = String(p.from?.address || message.from || '').toLowerCase();
   if (!from || /^(mailer-daemon|postmaster|no-?reply)@/i.test(from) || /^ai@/i.test(from)) return;
-  const reply = async (to, subject, text) => {
+  // the AI line's own sender, name and design (not the prayer-times site's)
+  const reply = async (mail) => {
     if (!(await mailReady(env))) return;
-    await sendMail(env, { to, subject, plain: true, paragraphs: String(text).split(/\n{2,}/), signature: { name: 'שיחה עם AI' } });
+    await sendMailAs(env, { fromName: 'שיחה עם AI', fromLocal: 'ai', ...mail });
   };
-  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', attachments: p.attachments || [] }, { reply, ctx });
+  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', messageId: p.messageId || '', attachments: p.attachments || [] }, { reply, ctx });
   console.log('[ai-mail]', from, result.status, result.detail);
 }
 

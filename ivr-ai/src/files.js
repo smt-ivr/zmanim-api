@@ -135,3 +135,20 @@ export async function saveTake(env, { phone, callId, qName, path }) {
   await run(env, `INSERT INTO ai_takes (phone, call_id, q_name, path, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(call_id, q_name) DO NOTHING`, phone, callId, qName, path, nowSec());
   return (await first(env, `SELECT id FROM ai_takes WHERE call_id = ? AND q_name = ?`, callId, qName)).id;
 }
+
+/**
+ * A file of the linked system, made playable in this call: played as is when the system is the AI line's own;
+ * from another system it is copied into this one for the call (deleted when the call ends).
+ */
+export async function playableFile(env, { system, path, callId, fetchImpl = fetch }) {
+  const p = String(path ?? '').replace(/^ext:/i, '').replace(/^ivr2:/, '').replace(/^\/+/, '').replace(/\.wav$/i, '');
+  const i = p.lastIndexOf('/');
+  const folder = i < 0 ? '' : cleanFolder(p.slice(0, i)), file = p.slice(i + 1);
+  if (!/^[\w\-]{1,60}$/.test(file)) throw new Error(`שם קובץ לא תקין: ${file}`);
+  const src = `/${folder ? `${folder}/` : ''}${file}`;
+  const own = await yemotToken(env);
+  if (own && own === system.token) return src;
+  const bytes = new Uint8Array(await download(system.token, `${src}.wav`, fetchImpl));
+  return upload(own, playCopy(callId), bytes, fetchImpl, 'audio/wav');
+}
+export const playCopy = (callId) => `/aiq/${String(callId).replace(/[^a-z0-9]/gi, '').slice(-40) || 'call'}_play`;
