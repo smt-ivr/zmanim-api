@@ -678,3 +678,124 @@ test('the voice for an audio request: chosen from the list, or picked automatica
   assert.equal(seen.at(-1).generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Achird');
   assert.match(seen[0].systemInstruction.parts[0].text, /קול של גבר, אלא אם הבקשה מבקשת במפורש קול של אישה/);
 });
+
+test('wav: parse and encode, trim, split at quiet moments, background music under speech', async () => {
+  const { parseWav, encodeWav, trim, split, mixMusic, seconds } = await import('../src/wav.js');
+  const rate = 8000;
+  // 25 seconds: speech-like noise with a 1-second pause around 10s and 20s
+  const voice = new Int16Array(25 * rate);
+  for (let i = 0; i < voice.length; i++) { const t = i / rate; voice[i] = (t % 10 > 9.5 || t % 10 < 0.5) && t > 1 ? 0 : Math.round(Math.sin(i / 3) * 8000); }
+  const a = parseWav(encodeWav(voice, rate));
+  assert.equal(a.rate, 8000);
+  assert.equal(seconds(a), 25);
+  assert.equal(seconds(trim(a, 5, 15)), 10);
+  assert.throws(() => trim(a, 10, 5), /ריק/);
+  const parts = split(a, 9);
+  assert.equal(parts.length, 3);
+  assert.ok(Math.abs(seconds(parts[0]) - 10) < 0.6, `first part ${seconds(parts[0])}`); // moved to the pause at 10s
+  const music = { rate: 16000, samples: new Int16Array(16000).fill(10000) }; // 1 second, looped
+  const mixed = mixMusic(a, music, { volume: 20, intro: 2, outro: 1, fade: 0.5 });
+  assert.equal(seconds(mixed), 28);
+  assert.ok(Math.abs(mixed.samples[Math.round(1.5 * rate)] - 2000) < 60); // music alone in the intro, at 20%
+  const loud = Math.abs(mixed.samples[Math.round(2 + 3) * rate + 7] - a.samples[3 * rate + 7]);
+  assert.ok(loud < 2000, 'quieter under speech'); // ducked
+  // mu-law WAV (format 7) is read too
+  const ul = new Uint8Array(44 + 4); const v = new DataView(ul.buffer); const str = (o, x) => [...x].forEach((c, i) => (ul[o + i] = c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 40, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 7, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, 4, true); ul.set([0xff, 0x7f, 0x00, 0x80], 44);
+  assert.equal(parseWav(ul).samples.length, 4);
+});
+
+/** A fake Yemot system: files in folders, UploadFile, DownloadFile, GetIVR2Dir, FileAction, GetSession. */
+function fakeYemot() {
+  const files = new Map([['/9/000.wav', null]]);
+  const { encodeWav } = globalThis.__wav;
+  const tone = (sec, val) => { const x = new Int16Array(sec * 8000).fill(val); return encodeWav(x, 8000); };
+  files.set('/9/000.wav', tone(3, 5000)); // music in extension 9
+  files.set('/3/000.wav', tone(1, 1));
+  files.set('/3/007.wav', tone(1, 1));
+  const calls = [];
+  const fetchImpl = async (url, opts = {}) => {
+    const u = new URL(url);
+    const action = u.pathname.split('/').pop();
+    calls.push(action);
+    if (action === 'GetSession') return new Response(JSON.stringify({ responseStatus: 'OK', username: '0770000000' }));
+    if (action === 'UploadFile') {
+      const path = String(opts.body.get('path')).replace(/^ivr2:/, '');
+      const blob = opts.body.get('file');
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      // "converting": anything not a WAV becomes 2 seconds of telephone WAV
+      files.set(path, String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' ? bytes : tone(20, 3000));
+      return new Response(JSON.stringify({ responseStatus: 'OK', path: `ivr2:${path}` }));
+    }
+    if (action === 'DownloadFile') {
+      const path = u.searchParams.get('path').replace(/^ivr2:/, '');
+      return files.has(path) ? new Response(files.get(path), { headers: { 'Content-Type': 'audio/wav' } }) : new Response(JSON.stringify({ responseStatus: 'ERROR', message: 'not found' }), { headers: { 'Content-Type': 'application/json' } });
+    }
+    if (action === 'FileAction') { files.delete(u.searchParams.get('what').replace(/^ivr2:/, '')); return new Response('{"responseStatus":"OK"}'); }
+    if (action === 'GetIVR2Dir') {
+      const dir = '/' + u.searchParams.get('path').replace(/^\/+|\/+$/g, '') + '/';
+      return new Response(JSON.stringify({ responseStatus: 'OK', files: [...files.keys()].filter((k) => k.startsWith(dir) && !k.slice(dir.length).includes('/')).map((k) => ({ name: k.slice(dir.length) })) }));
+    }
+    return null;
+  };
+  return { files, calls, fetchImpl };
+}
+
+test('audio jobs: an e-mail from a linked address uploads, trims, splits and adds music; others are ignored', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const token = await loginToken(env);
+  const y = fakeYemot();
+  const save = (body) => handleAdmin(new Request('https://x/api/systems', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, 'systems', { fetchImpl: y.fetchImpl });
+  assert.equal((await save({ name: 'המערכת', token: '0770000000:pw', emails: 'Me@Example.com', phones: '050-777-1111' })).status, 201);
+  assert.equal((await save({ name: 'x', token: '0770000000:pw', emails: 'not-an-email' })).status, 400);
+  const { handleEmail } = await import('../src/email.js');
+  const steps = [
+    { functionCall: { name: 'audio_job', args: { source: 'attachment:1', folder: '3', start: 2, end: 14, split_every: 5, music: { source: 'ext:9/000', volume: 10 } } } },
+    { text: 'הקובץ חולק לשלושה חלקים והועלה לשלוחה 3.' },
+  ];
+  const results = [];
+  const f = async (url, opts) => {
+    if (!String(url).includes('generativelanguage')) return y.fetchImpl(url, opts);
+    const b = JSON.parse(opts.body);
+    const last = b.contents.at(-1).parts[0];
+    if (last.functionResponse) results.push(last.functionResponse.response.result);
+    else assert.match(last.text, /attachment:1 = shiur\.mp3/);
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [steps.shift()] } }] }));
+  };
+  const replies = [];
+  const r = await handleEmail(env, { from: 'me@example.com', subject: 'שיעור', text: 'תעלה לשלוחה 3, מ-2 עד 14 שניות, בחלקים של 5, עם מוזיקה מ-9/000', attachments: [{ filename: 'shiur.mp3', mimeType: 'audio/mpeg', content: new Uint8Array([73, 68, 51, 1]).buffer }] },
+    { reply: async (to, subject, text) => replies.push({ to, subject, text }), fetchImpl: f });
+  assert.equal(r.status, 'done');
+  assert.deepEqual(results[0].uploaded, ['/3/008', '/3/009', '/3/010']); // after 007, the last number there
+  assert.ok(y.files.has('/3/008.wav') && y.files.has('/3/010.wav'));
+  assert.ok(![...y.files.keys()].some((k) => k.includes('tmp_'))); // the converted temporary file was deleted
+  assert.deepEqual(replies, [{ to: 'me@example.com', subject: 'Re: שיעור', text: 'הקובץ חולק לשלושה חלקים והועלה לשלוחה 3.' }]);
+  const jobs = (await admin(env, 'GET', 'jobs', null, token)).data;
+  assert.equal(jobs[0].status, 'ok');
+  // an address that is not linked: nothing happens, no reply
+  const r2 = await handleEmail(env, { from: 'stranger@example.com', subject: 'x', text: 'x', attachments: [] }, { reply: async () => replies.push('no'), fetchImpl: f });
+  assert.equal(r2.status, 'ignored');
+  assert.equal(replies.length, 1);
+});
+
+test('audio jobs by phone: a linked phone gets the file tools for its system; others do not', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const y = fakeYemot();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '0507771111', 1, 1)`).run();
+  const { systemFor } = await import('../src/files.js');
+  const system = await systemFor(env, { phone: '0507771111' });
+  assert.equal(system.name, 'בית');
+  assert.equal(await systemFor(env, { phone: '0500000000' }), null);
+  const linked = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', system, fetchImpl: y.fetchImpl });
+  assert.ok(linked.declarations.some((d) => d.name === 'audio_job'));
+  assert.match(linked.note, /המערכת של המתקשר: בית/);
+  const listed = await linked.run('list_folder', { folder: '3' });
+  assert.deepEqual(listed.files.map((x) => x.name), ['000.wav', '007.wav']);
+  const done = await linked.run('audio_job', { source: 'ext:3/007', folder: '4', name: '001' });
+  assert.deepEqual(done.uploaded, ['/4/001']);
+  const other = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: null });
+  assert.ok(!other.declarations.some((d) => d.name === 'audio_job'));
+});

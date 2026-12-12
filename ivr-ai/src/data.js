@@ -49,6 +49,28 @@ export const SCHEMA = [
   )`,
   // The real browser of a call (its Browser Rendering session, reconnected on every question).
   `CREATE TABLE IF NOT EXISTS ai_browser (call_id TEXT PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL)`,
+  // Yemot systems connected for audio jobs: their token (kept as given) and the e-mails and phones linked to them.
+  `CREATE TABLE IF NOT EXISTS ai_systems (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    token TEXT NOT NULL,
+    emails TEXT NOT NULL DEFAULT '',          -- linked e-mail addresses (comma separated)
+    phones TEXT NOT NULL DEFAULT '',          -- linked phones (comma separated)
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // Audio jobs (by e-mail or by phone): what was asked and what came of it.
+  `CREATE TABLE IF NOT EXISTS ai_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    system_id INTEGER,
+    via TEXT NOT NULL,                        -- email | phone
+    who TEXT NOT NULL DEFAULT '',
+    request TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,                     -- ok | error
+    ms INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL
+  )`,
   // The browser's cookies per call (a login stays for the rest of the call; deleted after a day).
   `CREATE TABLE IF NOT EXISTS ai_web (call_id TEXT PRIMARY KEY, cookies TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Every question and answer (also the history the AI sees within a call).

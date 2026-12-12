@@ -9,6 +9,7 @@ import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhon
 import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
+import { systemFor } from './files.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -168,7 +169,7 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, system: await systemFor(env, { phone: c.phone }), fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {

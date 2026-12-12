@@ -5,6 +5,7 @@ import { cleanConfig, geminiKey } from './data.js';
 import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { browse, secretsOf } from './web.js';
 import { browserStep, hasBrowser } from './browser.js';
+import { cleanFolder, listFolder, logFailedJob, runJob } from './files.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
 import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
@@ -175,6 +176,67 @@ async function phoneInfo(env, cfg, phone) {
 }
 
 /** The functions for one call; `by` is the admin's phone (written to the server log). */
+// ------------------------------------------------------------------ audio files on a connected Yemot system
+export const FILE_NOTE = [
+  'יש לך כלים לקבצי שמע במערכת ימות המשיח של המשתמש:',
+  'audio_job: העלאת קובץ לשלוחה, עם חיתוך (start ו-end בשניות), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
+  'מקור (source): attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
+  'בלי name הקובץ מקבל את המספר הפנוי הבא בשלוחה. בחלוקה לחלקים כל חלק מקבל מספר משלו. זמנים כמו "דקה וחצי" המר לשניות (90).',
+  'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה.',
+  'אם חסר פרט הכרחי (לאן להעלות, איזה קובץ), שאל במקום לנחש. אחרי הביצוע אמור בדיוק לאן הועלה כל קובץ.',
+].join('\n');
+
+const MUSIC_PARAMS = {
+  type: 'OBJECT',
+  description: 'מוזיקת רקע (לא חובה)',
+  properties: {
+    source: { type: 'STRING', description: 'מקור המוזיקה, באותה צורה כמו source' },
+    volume: { type: 'NUMBER', description: 'עוצמת המוזיקה 0 עד 100 (ברירת מחדל 15, רקע שקט)' },
+    fade: { type: 'NUMBER', description: 'שניות של כניסה ויציאה הדרגתית (ברירת מחדל 2)' },
+    duck: { type: 'BOOLEAN', description: 'להנמיך את המוזיקה בזמן דיבור (ברירת מחדל כן)' },
+    intro: { type: 'NUMBER', description: 'שניות של מוזיקה לבד לפני הדיבור' },
+    outro: { type: 'NUMBER', description: 'שניות של מוזיקה לבד אחרי הדיבור' },
+  },
+  required: ['source'],
+};
+
+export const FILE_DECLARATIONS = [
+  {
+    name: 'audio_job',
+    description: 'העלאת קובץ שמע לשלוחה במערכת, עם חיתוך, חלוקה לחלקים ומוזיקת רקע לפי הצורך.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        source: { type: 'STRING', description: 'attachment:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
+        folder: { type: 'STRING', description: 'השלוחה להעלאה, למשל 3 או 1/2' },
+        name: { type: 'STRING', description: 'שם הקובץ (לא חובה), למשל 005' },
+        start: { type: 'NUMBER', description: 'מאיזו שנייה (לא חובה)' },
+        end: { type: 'NUMBER', description: 'עד איזו שנייה (לא חובה)' },
+        split_every: { type: 'NUMBER', description: 'לחלק לחלקים של כך וכך שניות (לא חובה)' },
+        music: MUSIC_PARAMS,
+      },
+      required: ['source', 'folder'],
+    },
+  },
+  { name: 'list_folder', description: 'רשימת הקבצים בשלוחה של המערכת.', parameters: { type: 'OBJECT', properties: { folder: { type: 'STRING', description: 'השלוחה, למשל 3 או 1/2. ריק = השלוחה הראשית' } } } },
+];
+
+/** The file tools for one request (e-mail or call), working on `system`. */
+export function fileTools(env, { system, admin = false, phone = null, via, who, attachments = [], fetchImpl = fetch }) {
+  const ctx = { system, admin, phone, via, who, attachments, fetchImpl };
+  return {
+    declarations: FILE_DECLARATIONS,
+    rounds: 8,
+    async run(name, args) {
+      if (name === 'list_folder') return { folder: args.folder || '/', files: (await listFolder(system.token, cleanFolder(args.folder), fetchImpl)).slice(0, 80) };
+      if (name === 'audio_job') {
+        try { return { done: true, ...(await runJob(env, ctx, args)) }; } catch (e) { await logFailedJob(env, ctx, args, e); throw e; }
+      }
+      throw new Error(`אין פעולה בשם ${name}`);
+    },
+  };
+}
+
 // ------------------------------------------------------------------ every call: web search and hanging up
 export const CALL_NOTE = [
   'יש לך כלים:',
@@ -234,18 +296,20 @@ const BROWSE_DECLARATION = {
   },
 };
 
-export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, fetchImpl = fetch }) {
+export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, fetchImpl = fetch }) {
+  const files = system ? fileTools(env, { system, admin, phone, via: 'phone', who: phone, fetchImpl }) : null;
   const state = { hangup: false, newConversation: false, tokens: 0, play: null, browsed: false, secrets: [] };
   const canBrowse = !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
-  const declarations = [...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
+  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
   return {
     state,
     declarations,
     rounds: canBrowse ? 10 : 4,
-    note: canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : '',
+    note: [files ? `${FILE_NOTE}\nהמערכת של המתקשר: ${system.name}.` : '', canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : ''].filter(Boolean).join('\n\n'),
     async run(name, args) {
+      if (files && (name === 'audio_job' || name === 'list_folder')) return files.run(name, args);
       if (name === 'web_browser') {
         if (!real) throw new Error('אין הרשאה לגלישה באתרים');
         state.browsed = true;

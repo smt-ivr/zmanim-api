@@ -2,6 +2,9 @@
 import { handle as ivrSafed } from '../../ivr-safed/src/index.js';
 import { handle as ivrMinutes } from '../../ivr-minutes/src/index.js';
 import { handle as ivrAi } from '../../ivr-ai/src/index.js';
+import { handleEmail as ivrAiEmail } from '../../ivr-ai/src/email.js';
+import PostalMime from './vendor/postal-mime/postal-mime.js';
+import { mailReady, sendMail } from './mail.js';
 import { authenticate, cleanup, requireAdmin, requirePerm, requireSuper } from './auth.js';
 import { HttpError, errorResponse, json } from './http.js';
 import { Router } from './router.js';
@@ -198,6 +201,21 @@ function stripBase(env, url) {
   return { path: url.pathname };
 }
 
+/** Mail for the AI line: parsed here (the host's mail parser), answered through the host's mail service. */
+async function aiMail(message, env, ctx) {
+  const auto = (message.headers.get('auto-submitted') || 'no').toLowerCase() !== 'no' || /bulk|junk|auto_reply|list/i.test(message.headers.get('precedence') || '');
+  if (auto || message.rawSize > 30_000_000) return;
+  const p = await PostalMime.parse(message.raw);
+  const from = String(p.from?.address || message.from || '').toLowerCase();
+  if (!from || /^(mailer-daemon|postmaster|no-?reply)@/i.test(from) || /^ai@/i.test(from)) return;
+  const reply = async (to, subject, text) => {
+    if (!(await mailReady(env))) return;
+    await sendMail(env, { to, subject, plain: true, paragraphs: String(text).split(/\n{2,}/), signature: { name: 'שיחה עם AI' } });
+  };
+  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', attachments: p.attachments || [] }, { reply, ctx });
+  console.log('[ai-mail]', from, result.status, result.detail);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -243,7 +261,11 @@ export default {
   },
 
   // Cloudflare Email Routing: mail to the inbound address (e.g. zmanim@smti.uk) becomes a chat message.
-  async email(message, env) {
-    try { await handleEmail(message, env); } catch (err) { console.error('[email]', err?.stack || err); }
+  // Mail to ai@<domain> goes to the AI line (audio files to Yemot extensions); everything else to the chat.
+  async email(message, env, ctx) {
+    try {
+      if (/^ai@/i.test(String(message.to || ''))) await aiMail(message, env, ctx);
+      else await handleEmail(message, env);
+    } catch (err) { console.error('[email]', err?.stack || err); }
   },
 };
