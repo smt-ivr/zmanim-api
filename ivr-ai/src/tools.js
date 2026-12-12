@@ -5,7 +5,7 @@ import { cleanConfig, geminiKey } from './data.js';
 import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { browse, secretsOf } from './web.js';
 import { browserStep, hasBrowser } from './browser.js';
-import { cleanFolder, listFolder, logFailedJob, playableFile, runJob } from './files.js';
+import { cleanFolder, isLong, listFolder, logFailedJob, playableFile, recentJobs, runJob } from './files.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
 import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
@@ -179,7 +179,8 @@ async function phoneInfo(env, cfg, phone) {
 // ------------------------------------------------------------------ audio files on a connected Yemot system
 export const FILE_NOTE = [
   'יש לך כלים לקבצי שמע במערכת ימות המשיח של המשתמש:',
-  'audio_job: העלאת קובץ לשלוחה, עם חיתוך (start ו-end בשניות), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
+  'audio_job: העלאת קובץ לשלוחה, עם חיתוך (start ו-end בשניות), אפקטים (effects: הד echo או חלל reverb, על כל הקובץ, על טווח from-to בשניות, או על מילים מסוימות בשדה phrase), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
+  'מוזיקת רקע: אם המשתמש לא ציין קובץ מסוים, השתמש ב-generate:<תיאור באנגלית של הסגנון> (נוצרת מוזיקה חדשה בלי שירה, לוקח כדקה). לעולם אל תשתמש כרקע בשיר עם מילים, אלא אם ביקשו במפורש (allow_singing). עבודה עם generate רצה ברקע: אמור שהיא תסתיים בעוד כדקה, ואפשר לשאול על המצב עם job_status.',
   'מקור (source): take:<מספר> להקלטה שהמתקשר הקליט בשיחה, attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
   'בלי name הקובץ מקבל את המספר הפנוי הבא בשלוחה. בחלוקה לחלקים כל חלק מקבל מספר משלו. זמנים כמו "דקה וחצי" המר לשניות (90).',
   'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה. כדי להשמיע למתקשר קובץ קיים במערכת (הודעה, שיעור), הפעל play_file מסוג ext עם path כמו 3/000.',
@@ -197,8 +198,29 @@ const MUSIC_PARAMS = {
     duck: { type: 'BOOLEAN', description: 'להנמיך את המוזיקה בזמן דיבור (ברירת מחדל כן)' },
     intro: { type: 'NUMBER', description: 'שניות של מוזיקה לבד לפני הדיבור' },
     outro: { type: 'NUMBER', description: 'שניות של מוזיקה לבד אחרי הדיבור' },
+    allow_singing: { type: 'BOOLEAN', description: 'רק אם ביקשו במפורש שיר עם מילים כרקע' },
   },
   required: ['source'],
+};
+
+const EFFECT_PARAMS = {
+  type: 'ARRAY',
+  description: 'אפקטים (לא חובה), לפי הסדר',
+  items: {
+    type: 'OBJECT',
+    properties: {
+      type: { type: 'STRING', enum: ['echo', 'reverb'], description: 'echo הד, reverb חלל (כמו אולם)' },
+      from: { type: 'NUMBER', description: 'מאיזו שנייה (ריק = מההתחלה)' },
+      to: { type: 'NUMBER', description: 'עד איזו שנייה (ריק = עד הסוף)' },
+      phrase: { type: 'STRING', description: 'במקום from ו-to: המילים שעליהן האפקט' },
+      delay: { type: 'NUMBER', description: 'בהד: שניות בין החזרות (ברירת מחדל 0.35)' },
+      decay: { type: 'NUMBER', description: 'בהד: כמה כל חזרה חלשה, 0.1 עד 0.9 (ברירת מחדל 0.45)' },
+      repeats: { type: 'INTEGER', description: 'בהד: כמה חזרות (ברירת מחדל 3)' },
+      size: { type: 'NUMBER', description: 'בחלל: גודל החדר 0 עד 1' },
+      mix: { type: 'NUMBER', description: 'בחלל: כמה מהאפקט 0 עד 1' },
+    },
+    required: ['type'],
+  },
 };
 
 export const FILE_DECLARATIONS = [
@@ -209,6 +231,7 @@ export const FILE_DECLARATIONS = [
       type: 'OBJECT',
       properties: {
         source: { type: 'STRING', description: 'take:<מספר> | attachment:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
+        effects: EFFECT_PARAMS,
         folder: { type: 'STRING', description: 'השלוחה להעלאה, למשל 3 או 1/2' },
         name: { type: 'STRING', description: 'שם הקובץ (לא חובה), למשל 005' },
         start: { type: 'NUMBER', description: 'מאיזו שנייה (לא חובה)' },
@@ -220,18 +243,27 @@ export const FILE_DECLARATIONS = [
     },
   },
   { name: 'start_recording', description: 'המתקשר יקליט עכשיו קובץ (אחרי התשובה: צליל, הקלטה, וסולמית לסיום).', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'job_status', description: 'מצב העבודות האחרונות של המתקשר (האם עבודה ארוכה הסתיימה ומה הועלה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_folder', description: 'רשימת הקבצים בשלוחה של המערכת.', parameters: { type: 'OBJECT', properties: { folder: { type: 'STRING', description: 'השלוחה, למשל 3 או 1/2. ריק = השלוחה הראשית' } } } },
 ];
 
 /** The file tools for one request (e-mail or call), working on `system`. */
-export function fileTools(env, { system, admin = false, phone = null, via, who, attachments = [], fetchImpl = fetch }) {
+export function fileTools(env, { system, admin = false, phone = null, via, who, attachments = [], ctx: waitCtx = null, fetchImpl = fetch }) {
   const ctx = { system, admin, phone, via, who, attachments, fetchImpl };
   return {
     declarations: FILE_DECLARATIONS,
     rounds: 8,
     async run(name, args) {
       if (name === 'list_folder') return { folder: args.folder || '/', files: (await listFolder(system.token, cleanFolder(args.folder), fetchImpl)).slice(0, 80) };
+      if (name === 'job_status') {
+        return { jobs: (await recentJobs(env, who)).map((j) => ({ status: j.status === 'ok' ? 'הסתיים' : 'נכשל', result: j.result.slice(0, 200) })) };
+      }
       if (name === 'audio_job') {
+        // music made for the job takes about a minute: in a call it runs after the reply
+        if (isLong(args) && via === 'phone' && waitCtx?.waitUntil) {
+          waitCtx.waitUntil(runJob(env, ctx, args).catch((e) => logFailedJob(env, ctx, args, e)));
+          return { started: true, note: 'העבודה רצה ברקע ותסתיים בעוד כדקה. אפשר לבדוק עם job_status' };
+        }
         try { return { done: true, ...(await runJob(env, ctx, args)) }; } catch (e) { await logFailedJob(env, ctx, args, e); throw e; }
       }
       throw new Error(`אין פעולה בשם ${name}`);
@@ -299,7 +331,7 @@ const BROWSE_DECLARATION = {
 };
 
 export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, fetchImpl = fetch }) {
-  const files = system ? fileTools(env, { system, admin, phone, via: 'phone', who: phone, fetchImpl }) : null;
+  const files = system ? fileTools(env, { system, admin, phone, via: 'phone', who: phone, ctx, fetchImpl }) : null;
   const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [] };
   const canBrowse = !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
@@ -312,7 +344,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
     note: [files ? `${FILE_NOTE}\nהמערכת של המתקשר: ${system.name}.` : '', canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : ''].filter(Boolean).join('\n\n'),
     async run(name, args) {
       if (files && name === 'start_recording') { state.record = true; return { will_record_after_your_answer: true }; }
-      if (files && (name === 'audio_job' || name === 'list_folder')) return files.run(name, args);
+      if (files && ['audio_job', 'list_folder', 'job_status'].includes(name)) return files.run(name, args);
       if (name === 'web_browser') {
         if (!real) throw new Error('אין הרשאה לגלישה באתרים');
         state.browsed = true;

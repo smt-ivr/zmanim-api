@@ -144,3 +144,57 @@ export function mixMusic(voice, musicIn, { volume = 15, fade = 2, duck = true, i
   }
   return { rate, samples: out };
 }
+
+/** The sample range of from..to seconds (the whole file when both are missing). */
+function range(a, from, to) {
+  const s = from == null || from === '' ? 0 : Math.max(0, Math.round(Number(from) * a.rate));
+  const e = to == null || to === '' ? a.samples.length : Math.min(a.samples.length, Math.round(Number(to) * a.rate));
+  if (e <= s) throw new Error('טווח הזמן של האפקט ריק');
+  return [s, e];
+}
+
+/**
+ * Echo: repeats of the sound, each `delay` seconds later and `decay` times quieter. On from..to only (the
+ * repeats may go on after `to`, and the file grows when they pass its end).
+ */
+export function echo(a, { delay = 0.35, decay = 0.45, repeats = 3, from = null, to = null } = {}) {
+  const [s, e] = range(a, from, to);
+  const d = Math.max(1, Math.round(Math.max(0.05, Math.min(2, Number(delay) || 0.35)) * a.rate));
+  const k = Math.max(0.05, Math.min(0.9, Number(decay) || 0.45));
+  const n = Math.max(1, Math.min(8, Math.round(Number(repeats) || 3)));
+  const out = new Float32Array(Math.max(a.samples.length, e + d * n));
+  for (let i = 0; i < a.samples.length; i++) out[i] = a.samples[i];
+  for (let r = 1, g = k; r <= n; r++, g *= k) for (let i = s; i < e; i++) out[i + d * r] += a.samples[i] * g;
+  return { rate: a.rate, samples: clip(out) };
+}
+
+/** Reverb (a room): a few comb filters and all-pass filters (Schroeder). size 0..1, mix 0..1. */
+export function reverb(a, { size = 0.5, mix = 0.3, from = null, to = null } = {}) {
+  const [s, e] = range(a, from, to);
+  const sz = Math.max(0, Math.min(1, Number(size) ?? 0.5));
+  const wet = Math.max(0, Math.min(1, Number(mix) ?? 0.3));
+  const tail = Math.round(a.rate * (0.6 + sz * 1.8));
+  const len = Math.max(a.samples.length, e + tail);
+  const x = new Float32Array(len);
+  for (let i = s; i < e; i++) x[i] = a.samples[i] / 32768;
+  const scale = a.rate / 44100;
+  const combs = [1557, 1617, 1491, 1422].map((m) => ({ d: Math.max(1, Math.round(m * scale)), fb: 0.7 + sz * 0.25 }));
+  const y = new Float32Array(len);
+  for (const c of combs) {
+    const buf = new Float32Array(c.d);
+    for (let i = 0, j = 0; i < len; i++, j = (j + 1) % c.d) { const o = buf[j]; buf[j] = x[i] + o * c.fb; y[i] += o / combs.length; }
+  }
+  for (const m of [225, 556]) {
+    const d = Math.max(1, Math.round(m * scale)), buf = new Float32Array(d);
+    for (let i = 0, j = 0; i < len; i++, j = (j + 1) % d) { const b = buf[j]; const v = y[i] + b * 0.5; buf[j] = v; y[i] = b - v * 0.5; }
+  }
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) out[i] = (i < a.samples.length ? a.samples[i] : 0) + y[i] * 32768 * wet;
+  return { rate: a.rate, samples: clip(out) };
+}
+
+function clip(f) {
+  const out = new Int16Array(f.length);
+  for (let i = 0; i < f.length; i++) { const v = f[i]; out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+  return out;
+}

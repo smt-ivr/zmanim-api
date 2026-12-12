@@ -870,3 +870,49 @@ test('playing a file that is in the linked system: as is in the same system, cop
   const none = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', callId: 'c3', system: null });
   await assert.rejects(() => none.run('play_file', { type: 'ext', path: '3/000' }), /אין מערכת/);
 });
+
+test('effects: echo and reverb on a range; background music: no sung song unless asked, generate: makes one without singing', async () => {
+  const { echo, reverb, seconds } = await import('../src/wav.js');
+  const rate = 8000;
+  const click = new Int16Array(rate * 2); click[100] = 20000;
+  const e = echo({ rate, samples: click }, { delay: 0.25, decay: 0.5, repeats: 2, from: 0, to: 0.1 });
+  assert.equal(e.samples[100 + 2000], 10000); // first repeat, half as loud
+  assert.equal(e.samples[100 + 4000], 5000);
+  const long = echo({ rate, samples: click }, { delay: 1, repeats: 3, from: 1.5 }); // a repeat past the end: the file grows
+  assert.ok(seconds(long) > 2);
+  const r = reverb({ rate, samples: click }, { size: 0.5, mix: 0.5 });
+  assert.ok(seconds(r) > 2);
+  let tail = 0; for (let i = 3000; i < 12000; i++) tail += Math.abs(r.samples[i]);
+  assert.ok(tail > 0, 'a reverb tail after the click');
+  assert.throws(() => echo({ rate, samples: click }, { from: 3, to: 4 }), /ריק/);
+
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  const y = fakeYemot();
+  const { encodeWav } = globalThis.__wav;
+  // music:1 is a song with words, music:2 is without
+  y.files.set('/aiq/m_1.wav', encodeWav(new Int16Array(8000).fill(3000), 8000));
+  y.files.set('/aiq/m_2.wav', encodeWav(new Int16Array(8000).fill(3000), 8000));
+  await env.DB.prepare(`INSERT INTO ai_media (phone, kind, prompt, status, path, at) VALUES ('0507771111', 'music', 'happy song\nמילים: שבת שלום', 'ready', '/aiq/m_1', 1), ('0507771111', 'music', 'calm piano', 'ready', '/aiq/m_2', 1)`).run();
+  const system = { id: 1, name: 'x', token: '0770000000:pw' };
+  const lyria = [];
+  const f = async (url, opts) => {
+    if (String(url).includes('lyria')) { lyria.push(JSON.parse(opts.body).contents[0].parts[0].text); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/wav', data: globalThis.__b64(encodeWav(new Int16Array(8000).fill(2000), 8000)) } }] } }] })); }
+    return y.fetchImpl(url, opts);
+  };
+  globalThis.__b64 = (await import('../src/yemot.js')).base64;
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', system, fetchImpl: f });
+  await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:1' } }), /כולל שירה/);
+  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:2' } })).uploaded, ['/5/000']);
+  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:1', allow_singing: true } })).uploaded, ['/5/001']);
+  const g = await fns.run('audio_job', { source: 'ext:3/007', folder: '5', effects: [{ type: 'echo' }], music: { source: 'generate:soft piano' } });
+  assert.deepEqual(g.uploaded, ['/5/002']); // without a request context it runs at once
+  assert.match(lyria[0], /Instrumental only, no vocals/);
+  // in a call it runs after the reply
+  const waits = [];
+  const inCall = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', system, ctx: { waitUntil: (p) => waits.push(p) }, fetchImpl: f });
+  assert.equal((await inCall.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'generate:calm' } })).started, true);
+  await Promise.all(waits);
+  assert.equal((await inCall.run('job_status', {})).jobs[0].status, 'הסתיים');
+});

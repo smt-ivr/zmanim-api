@@ -380,3 +380,23 @@ export async function readUrl({ key, cfg, url, request = '', fetchImpl = fetch, 
   const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
   return { text: text.slice(0, 3000) || 'לא נמצא תוכן בדף', url: target, tokens: data.usageMetadata?.totalTokenCount || 0 };
 }
+
+/** Where a phrase is said in a recording (Gemini listens): { start, end } in seconds, approximate. */
+export async function findPhrase({ key, cfg, wavBase64, phrase, fetchImpl = fetch }) {
+  const res = await fetchImpl(ENDPOINT + encodeURIComponent(cfg.model) + ':generateContent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: wavBase64 } }, { text: `באיזה זמן בהקלטה נאמרות המילים: "${String(phrase).slice(0, 200)}"? החזר רק JSON כזה: {"start": שניות, "end": שניות}. אם הן לא נאמרות, החזר {"start": null, "end": null}.` }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+    }),
+    signal: AbortSignal.timeout(40000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new AiError(`Gemini ${res.status}: ${data?.error?.message || 'שגיאה'}`);
+  const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  let r;
+  try { r = JSON.parse(text.replace(/^```\w*\s*|\s*```$/g, '')); } catch { throw new AiError('לא הצלחתי למצוא את המילים בהקלטה'); }
+  if (!(Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)) throw new AiError(`המילים "${phrase}" לא נמצאו בהקלטה`);
+  return { start: r.start, end: r.end };
+}
