@@ -331,6 +331,7 @@ const TABS = [
   ['rules', 'הגבלות והנחיות', 'shield'],
   ['test', 'בדיקה', 'spark'],
   ['audio', 'יצירת אודיו', 'chat'],
+  ['systems', 'מערכות וקבצים', 'phone'],
   ['setup', 'חיבור והגדרות', 'sliders'],
 ];
 
@@ -355,7 +356,7 @@ function showTab(tab) {
   state.tab = tab; store.set('ai_tab', tab);
   $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
-  ({ home: viewHome, messages: viewMessages, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, setup: viewSetup })[tab]().catch(fail);
+  ({ home: viewHome, messages: viewMessages, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
 }
 
 const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</span>' + (name ? ' <span class="muted small">' + esc(name) + '</span>' : '');
@@ -764,6 +765,54 @@ async function viewAudio() {
       $('#aout audio').play().catch(() => {});
     } catch (e) { $('#astate').textContent = ''; fail(e); }
     btn.disabled = false;
+  };
+}
+
+// ------------------------------------------------------------------ connected systems and audio jobs
+async function viewSystems() {
+  const [systems, jobs] = await Promise.all([api('systems'), api('jobs')]);
+  const host = location.hostname.replace(/^www\./, '');
+  const main = $('#main');
+  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>מחברים כאן מערכות של ימות המשיח עם הטוקן שלהן, ומשייכים אליהן כתובות מייל וטלפונים. ' +
+    'מייל מכתובת משויכת לכתובת <b dir="ltr">ai@' + esc(host) + '</b> עם קובץ שמע מצורף, או שיחה מטלפון משויך, יכולים להעלות קבצים לשלוחות של המערכת, לחתוך, לחלק לחלקים ולהוסיף מוזיקת רקע. כותבים או אומרים בחופשיות מה לעשות.</div></div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('phone') + ' מערכות מחוברות</h3><button class="btn primary" id="adds">' + ic('plus') + ' חיבור מערכת</button></div>' +
+    (systems.length ? '<div class="table-wrap"><table><thead><tr><th>מערכת</th><th>מיילים</th><th>טלפונים</th></tr></thead><tbody>' +
+      systems.map((x) => '<tr class="click" data-s="' + x.id + '"><td><b>' + esc(x.name) + '</b></td><td dir="ltr" class="small">' + esc(x.emails || '–') + '</td><td dir="ltr" class="small">' + esc(x.phones || '–') + '</td></tr>').join('') +
+      '</tbody></table></div>' : '<div class="empty">' + ic('phone') + 'עדיין לא חוברו מערכות</div>') + '</div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('reset') + ' פעולות אחרונות</h3></div>' +
+    (jobs.length ? jobs.slice(0, 40).map((j) => {
+      let req = {}; try { req = JSON.parse(j.request); } catch {}
+      let res = j.result; try { const r = JSON.parse(j.result); res = (r.uploaded || []).join(', ') + (r.seconds ? ' · ' + r.seconds + ' שנ׳' : ''); } catch {}
+      return '<div class="msg"><div class="msg-h"><span class="chip">' + (j.via === 'email' ? 'מייל' : 'טלפון') + '</span><span dir="ltr">' + esc(j.who) + '</span><span>' + fmtDate(j.at) + '</span>' +
+        (j.system ? '<span class="chip accent">' + esc(j.system) + '</span>' : '') + (j.status === 'error' ? '<span class="chip danger">נכשל</span>' : '<span class="chip ok">בוצע</span>') + '</div>' +
+        '<div class="msg-q small" dir="ltr" style="text-align:right">' + esc([req.source, req.folder && '→ ' + req.folder, req.start != null && 'מ-' + req.start, req.end != null && 'עד ' + req.end, req.split_every && 'חלקים של ' + req.split_every, req.music && 'מוזיקה: ' + req.music.source].filter(Boolean).join(' ')) + '</div>' +
+        '<div class="msg-a' + (j.status === 'error' ? ' err' : '') + '">' + esc(res) + '</div></div>';
+    }).join('') : '<div class="empty">' + ic('reset') + 'עדיין לא בוצעו פעולות</div>') + '</div>';
+  $('#adds').onclick = () => openSystem(null);
+  $$('[data-s]', main).forEach((tr) => { tr.onclick = () => openSystem(systems.find((x) => x.id === +tr.dataset.s)); });
+}
+
+function openSystem(x) {
+  const v = x || { name: '', token: '', emails: '', phones: '' };
+  const d = dialog(x ? ic('phone') + ' ' + esc(v.name) : ic('plus') + ' חיבור מערכת',
+    '<form id="sfm"><div class="grid2">' +
+    '<label class="f">שם המערכת<input name="name" required maxlength="60" value="' + esc(v.name) + '"></label>' +
+    '<label class="f">טוקן (מספר מערכת:סיסמה, או מפתח API)<input name="token" required dir="ltr" value="' + esc(v.token) + '"></label>' +
+    '</div><label class="f" style="margin-top:12px">מיילים משויכים (מופרדים בפסיק)<input name="emails" dir="ltr" value="' + esc(v.emails) + '" placeholder="name@example.com"></label>' +
+    '<label class="f" style="margin-top:12px">טלפונים משויכים (מופרדים בפסיק)<input name="phones" dir="ltr" value="' + esc(v.phones) + '" placeholder="0501234567"></label>' +
+    '<p class="hint">הטוקן נבדק מול ימות המשיח לפני השמירה, ונשמר כמו שהוא. רק מיילים וטלפונים שכאן יכולים לעבוד על המערכת.</p><p class="err" id="serr"></p></form>',
+    '<button class="btn primary" id="ssave">' + ic('check') + ' שמירה ובדיקה</button>' + (x ? '<button class="btn danger" id="sdel">' + ic('trash') + ' ניתוק המערכת</button>' : ''));
+  $('#ssave').onclick = async () => {
+    const f = new FormData($('#sfm'));
+    const btn = $('#ssave'); btn.disabled = true;
+    try {
+      await api(x ? 'systems/' + x.id : 'systems', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), token: f.get('token'), emails: f.get('emails'), phones: f.get('phones') } });
+      d.close(); toast('נשמר'); viewSystems().catch(fail);
+    } catch (e) { $('#serr').textContent = e.message; btn.disabled = false; }
+  };
+  if (x) $('#sdel').onclick = async () => {
+    if (!(await ask({ title: 'ניתוק המערכת', text: 'המיילים והטלפונים המשויכים לא יוכלו יותר לעבוד עליה. הקבצים בימות המשיח לא נמחקים.', ok: 'ניתוק', danger: true }))) return;
+    try { await api('systems/' + x.id, { method: 'DELETE' }); d.close(); toast('נותק'); viewSystems().catch(fail); } catch (e) { fail(e); }
   };
 }
 

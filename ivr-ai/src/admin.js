@@ -54,6 +54,25 @@ export async function saveGroup(env, id, b) {
   return { id: res.meta.last_row_id };
 }
 
+/** Creates or updates a connected system; the token is checked with Yemot first. */
+async function saveSystem(env, id, b, fetchImpl) {
+  const name = String(b.name ?? '').trim().slice(0, 60);
+  const token = String(b.token ?? '').trim();
+  if (!name) throw new HttpError(400, 'חסר שם למערכת');
+  if (!/^[\x21-\x7e]{6,300}$/.test(token)) throw new HttpError(400, 'הטוקן לא תקין');
+  try { await checkYemot(token, fetchImpl); } catch (e) { if (e instanceof YemotError) throw new HttpError(400, e.message); throw e; }
+  const emails = String(b.emails ?? '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  for (const e of emails) if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(e)) throw new HttpError(400, `כתובת מייל לא תקינה: ${e}`);
+  const phones = String(b.phones ?? '').split(/[\s,;]+/).filter(Boolean).map((p) => { const n = normalizePhone(p); if (!n) throw new HttpError(400, `מספר טלפון לא תקין: ${p}`); return n; });
+  const t = nowSec();
+  if (id) {
+    await run(env, `UPDATE ai_systems SET name = ?, token = ?, emails = ?, phones = ?, updated_at = ? WHERE id = ?`, name, token, emails.join(', '), phones.join(', '), t, id);
+    return { id };
+  }
+  const res = await run(env, `INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, name, token, emails.join(', '), phones.join(', '), t, t);
+  return { id: res.meta.last_row_id };
+}
+
 const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
 
 /** A phone with its effective rules and its use in the current window. */
@@ -333,6 +352,12 @@ const ROUTES = [
     }
     return new Response(audio, { headers });
   }],
+  // ---- connected Yemot systems (for audio jobs by e-mail and by phone) and the jobs log
+  ['GET', /^systems$/, async (env) => json(await all(env, `SELECT * FROM ai_systems ORDER BY name`))],
+  ['POST', /^systems$/, async (env, req, url, m, ctx) => json(await saveSystem(env, null, await body(req), ctx.fetchImpl), 201)],
+  ['PUT', /^systems\/(\d+)$/, async (env, req, url, m, ctx) => json(await saveSystem(env, +m[1], await body(req), ctx.fetchImpl))],
+  ['DELETE', /^systems\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_systems WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  ['GET', /^jobs$/, async (env) => json(await all(env, `SELECT j.*, s.name AS system FROM ai_jobs j LEFT JOIN ai_systems s ON s.id = j.system_id ORDER BY j.id DESC LIMIT 100`))],
   ['GET', /^voices$/, async () => json(VOICE_INFO.map(([name, gender, sound]) => ({ name, gender, sound })))],
   ['GET', /^media$/, async (env) => json(await all(env, `SELECT m.*, p.name FROM ai_media m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 100`))],
   ['GET', /^media\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {

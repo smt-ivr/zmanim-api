@@ -1,0 +1,123 @@
+// Audio jobs on Yemot systems: upload a file (from an e-mail, a Yemot extension, or music the AI made),
+// optionally trimmed, split into parts, or with background music, to an extension of a connected system.
+//
+// Systems are connected in the admin page with their token (kept as given, by the admin's choice) and linked
+// to e-mail addresses and phones: mail from a linked address, or a call from a linked phone, works on that system.
+import { all, first, nowSec, run } from './data.js';
+import { download, remove, upload, yemotToken } from './yemot.js';
+import { encodeWav, mixMusic, parseWav, seconds, split, trim } from './wav.js';
+
+const API = 'https://www.call2all.co.il/ym/api/';
+
+// ------------------------------------------------------------------ systems
+export const listSystems = (env) => all(env, `SELECT * FROM ai_systems ORDER BY name`);
+const listOf = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+/** The system linked to an e-mail address or a phone (null when none). */
+export async function systemFor(env, { email, phone }) {
+  for (const s of await listSystems(env)) {
+    if (email && listOf(s.emails).includes(String(email).toLowerCase())) return s;
+    if (phone && listOf(s.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone))) return s;
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------ Yemot folders
+/** "3", "/1/2/", "ext 1/2" -> "1/2" (letters, digits, - and _). */
+export function cleanFolder(raw) {
+  const f = String(raw ?? '').trim().replace(/^ivr2:/, '').replace(/^\/+|\/+$/g, '');
+  if (f === '') return '';
+  if (!/^[\w\-/]{1,100}$/.test(f) || f.includes('..') || f.includes('//')) throw new Error(`שלוחה לא תקינה: ${raw}`);
+  return f;
+}
+
+/** The files in a folder of a system: [{ name, duration }]. */
+export async function listFolder(token, folder, fetchImpl = fetch) {
+  const res = await fetchImpl(`${API}GetIVR2Dir?${new URLSearchParams({ token, path: folder || '/' })}`, { signal: AbortSignal.timeout(15000) });
+  const d = await res.json().catch(() => ({}));
+  if (d.responseStatus !== 'OK') throw new Error(`ימות המשיח: ${d.message || 'השלוחה לא נמצאה'}`);
+  return (d.files || []).map((f) => ({ name: f.name, duration: f.durationStr || '' }));
+}
+
+/** The next free number in a folder: 000, 001 … */
+async function nextNumber(token, folder, fetchImpl) {
+  let max = -1;
+  try { for (const f of await listFolder(token, folder, fetchImpl)) { const m = /^(\d+)\./.exec(f.name); if (m) max = Math.max(max, +m[1]); } } catch { /* a new folder */ }
+  return max + 1;
+}
+const pad = (n) => String(n).padStart(3, '0');
+
+/** Any audio file -> telephone WAV: uploaded to Yemot to convert, downloaded back, the temporary file deleted. */
+async function toWav(token, bytes, mime, filename, fetchImpl) {
+  if (/wav/i.test(mime || '') || /\.wav$/i.test(filename || '')) {
+    try { return parseWav(bytes); } catch { /* not plain PCM: let Yemot convert it */ }
+  }
+  const tmp = `/aiq/tmp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const path = await upload(token, tmp, bytes, fetchImpl, mime || 'application/octet-stream', filename);
+  try { return parseWav(new Uint8Array(await download(token, `${path}.wav`, fetchImpl))); }
+  finally { await remove(token, `${path}.wav`, fetchImpl); }
+}
+
+// ------------------------------------------------------------------ a job
+/**
+ * Resolves a source to audio: "attachment:2" (of the e-mail), "ext:3/000" (a file in the system), "music:5"
+ * (music the AI made), "recording:12" (a recorded question; admins only).
+ */
+async function source(env, ctx, ref) {
+  const r = String(ref ?? '').trim();
+  let m;
+  if ((m = /^attachment:(\d+)$/i.exec(r))) {
+    const a = (ctx.attachments || [])[Number(m[1]) - 1];
+    if (!a) throw new Error(`אין קובץ מצורף מספר ${m[1]}`);
+    return toWav(ctx.system.token, a.bytes, a.mime, a.filename, ctx.fetchImpl);
+  }
+  if (/^ext:/i.test(r)) {
+    const p = r.slice(4).replace(/^ivr2:/, '').replace(/^\/+/, '').replace(/\.wav$/i, '');
+    const i = p.lastIndexOf('/');
+    const folder = i < 0 ? '' : cleanFolder(p.slice(0, i)), file = p.slice(i + 1);
+    if (!/^[\w\-]{1,60}$/.test(file)) throw new Error(`שם קובץ לא תקין: ${file}`);
+    return parseWav(new Uint8Array(await download(ctx.system.token, `/${folder ? `${folder}/` : ''}${file}.wav`, ctx.fetchImpl)));
+  }
+  if ((m = /^music:(\d+)$/i.exec(r))) {
+    const row = await first(env, `SELECT * FROM ai_media WHERE id = ? AND status = 'ready'`, Number(m[1]));
+    if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('קטע המוזיקה לא נמצא');
+    return parseWav(new Uint8Array(await download(await yemotToken(env), `${row.path}.wav`, ctx.fetchImpl)));
+  }
+  if ((m = /^recording:(\d+)$/i.exec(r))) {
+    if (!ctx.admin) throw new Error('אין הרשאה להקלטות');
+    const row = await first(env, `SELECT rec FROM ai_messages WHERE id = ?`, Number(m[1]));
+    if (!row?.rec) throw new Error('ההקלטה לא נמצאה');
+    return parseWav(new Uint8Array(await download(await yemotToken(env), row.rec, ctx.fetchImpl)));
+  }
+  throw new Error(`מקור לא מוכר: ${r}. אפשר attachment:<מספר>, ext:<שלוחה>/<קובץ>, music:<מספר>`);
+}
+
+/**
+ * Runs a job and uploads the result to the system. params: { source, folder, name?, start?, end?, split_every?,
+ * music?: { source, volume?, fade?, duck?, intro?, outro? } }. Returns { uploaded: ["/3/005", …], seconds }.
+ */
+export async function runJob(env, ctx, params) {
+  const t0 = Date.now();
+  const folder = cleanFolder(params.folder);
+  if (!folder) throw new Error('לא נאמר לאיזו שלוחה להעלות');
+  let audio = await source(env, ctx, params.source);
+  if (params.start != null || params.end != null) audio = trim(audio, params.start, params.end);
+  if (params.music?.source) audio = mixMusic(audio, await source(env, ctx, params.music.source), params.music);
+  const parts = params.split_every ? split(audio, params.split_every) : [audio];
+  const name = String(params.name ?? '').trim();
+  if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
+  let n = /^\d+$/.test(name) ? Number(name) : name ? null : await nextNumber(ctx.system.token, folder, ctx.fetchImpl);
+  const uploaded = [];
+  for (let i = 0; i < parts.length; i++) {
+    const fileName = n != null ? pad(n + i) : parts.length > 1 ? `${name}_${i + 1}` : name;
+    uploaded.push(await upload(ctx.system.token, `/${folder}/${fileName}`, encodeWav(parts[i].samples, parts[i].rate), ctx.fetchImpl, 'audio/wav'));
+  }
+  const result = { uploaded, parts: parts.length, seconds: Math.round(parts.reduce((s, p) => s + seconds(p), 0)) };
+  await run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'ok', ?, ?)`,
+    ctx.system.id, ctx.via, ctx.who, JSON.stringify(params).slice(0, 2000), JSON.stringify(result), Date.now() - t0, nowSec());
+  return result;
+}
+
+/** A failed job is logged too (the AI tells the caller why). */
+export const logFailedJob = (env, ctx, params, err) => run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'error', 0, ?)`,
+  ctx.system?.id ?? null, ctx.via, ctx.who, JSON.stringify(params || {}).slice(0, 2000), String(err?.message || err).slice(0, 500), nowSec()).catch(() => {});
