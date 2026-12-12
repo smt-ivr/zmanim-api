@@ -26,6 +26,11 @@ export async function listFiles(env, phone, { recordings = false } = {}) {
 
 /** The path to play a file, if it belongs to the phone (any phone for an admin). */
 export async function filePath(env, { type, id, phone, admin }) {
+  if (type === 'take') {
+    const t = await first(env, `SELECT * FROM ai_takes WHERE id = ?`, Number(id));
+    if (!t || (!admin && t.phone !== phone)) throw new Error('ההקלטה לא נמצאה');
+    return t.path;
+  }
   if (type !== 'music' && !admin) throw new Error('אין הרשאה: הקלטות אפשר לשמוע רק מטלפון של מנהל. מתקשר רגיל יכול לשמוע רק את המוזיקה שלו');
   if (type === 'music') {
     const m = await first(env, `SELECT * FROM ai_media WHERE id = ?`, Number(id));

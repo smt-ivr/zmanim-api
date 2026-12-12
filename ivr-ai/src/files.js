@@ -78,6 +78,11 @@ async function source(env, ctx, ref) {
     if (!/^[\w\-]{1,60}$/.test(file)) throw new Error(`שם קובץ לא תקין: ${file}`);
     return parseWav(new Uint8Array(await download(ctx.system.token, `/${folder ? `${folder}/` : ''}${file}.wav`, ctx.fetchImpl)));
   }
+  if ((m = /^take:(\d+)$/i.exec(r))) {
+    const row = await first(env, `SELECT * FROM ai_takes WHERE id = ?`, Number(m[1]));
+    if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('ההקלטה לא נמצאה');
+    return parseWav(new Uint8Array(await download(await yemotToken(env), `${row.path}.wav`, ctx.fetchImpl)));
+  }
   if ((m = /^music:(\d+)$/i.exec(r))) {
     const row = await first(env, `SELECT * FROM ai_media WHERE id = ? AND status = 'ready'`, Number(m[1]));
     if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('קטע המוזיקה לא נמצא');
@@ -89,7 +94,7 @@ async function source(env, ctx, ref) {
     if (!row?.rec) throw new Error('ההקלטה לא נמצאה');
     return parseWav(new Uint8Array(await download(await yemotToken(env), row.rec, ctx.fetchImpl)));
   }
-  throw new Error(`מקור לא מוכר: ${r}. אפשר attachment:<מספר>, ext:<שלוחה>/<קובץ>, music:<מספר>`);
+  throw new Error(`מקור לא מוכר: ${r}. אפשר attachment:<מספר>, take:<מספר>, ext:<שלוחה>/<קובץ>, music:<מספר>`);
 }
 
 /**
@@ -121,3 +126,12 @@ export async function runJob(env, ctx, params) {
 /** A failed job is logged too (the AI tells the caller why). */
 export const logFailedJob = (env, ctx, params, err) => run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'error', 0, ?)`,
   ctx.system?.id ?? null, ctx.via, ctx.who, JSON.stringify(params || {}).slice(0, 2000), String(err?.message || err).slice(0, 500), nowSec()).catch(() => {});
+
+/** The caller's recent takes, newest first. */
+export const recentTakes = (env, phone, limit = 5) => all(env, `SELECT id, at, call_id FROM ai_takes WHERE phone = ? ORDER BY id DESC LIMIT ?`, phone, limit);
+
+/** Registers a take (idempotent per call and question). Returns its id. */
+export async function saveTake(env, { phone, callId, qName, path }) {
+  await run(env, `INSERT INTO ai_takes (phone, call_id, q_name, path, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(call_id, q_name) DO NOTHING`, phone, callId, qName, path, nowSec());
+  return (await first(env, `SELECT id FROM ai_takes WHERE call_id = ? AND q_name = ?`, callId, qName)).id;
+}
