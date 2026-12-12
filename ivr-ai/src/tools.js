@@ -5,7 +5,7 @@ import { cleanConfig, geminiKey } from './data.js';
 import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { browse, secretsOf } from './web.js';
 import { browserStep, hasBrowser } from './browser.js';
-import { cleanFolder, listFolder, logFailedJob, runJob } from './files.js';
+import { cleanFolder, listFolder, logFailedJob, playableFile, runJob } from './files.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
 import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
@@ -182,7 +182,7 @@ export const FILE_NOTE = [
   'audio_job: העלאת קובץ לשלוחה, עם חיתוך (start ו-end בשניות), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
   'מקור (source): take:<מספר> להקלטה שהמתקשר הקליט בשיחה, attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
   'בלי name הקובץ מקבל את המספר הפנוי הבא בשלוחה. בחלוקה לחלקים כל חלק מקבל מספר משלו. זמנים כמו "דקה וחצי" המר לשניות (90).',
-  'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה.',
+  'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה. כדי להשמיע למתקשר קובץ קיים במערכת (הודעה, שיעור), הפעל play_file מסוג ext עם path כמו 3/000.',
   'start_recording: כשהמתקשר רוצה להקליט עכשיו (הודעה, שיעור, ברכה) כדי להעלות לשלוחה. אחרי התשובה שלך הוא ישמע צליל, יקליט ויסיים בסולמית. כתוב רק משפט קצר כמו "הקליטו אחרי הצליל, ובסיום הקישו סולמית". אחרי ההקלטה היא נשמרת כ-take:<מספר>, ואז שאל לאיזו שלוחה להעלות ואם לערוך. אפשר להשמיע לו אותה עם play_file מסוג take.',
   'אם חסר פרט הכרחי (לאן להעלות, איזה קובץ), שאל במקום לנחש. אחרי הביצוע אמור בדיוק לאן הועלה כל קובץ.',
 ].join('\n');
@@ -256,7 +256,7 @@ const CALL_DECLARATIONS = [
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'new_conversation', description: 'התחלת שיחה חדשה מההתחלה אחרי התשובה הנוכחית.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_my_files', description: 'קטעי המוזיקה שנוצרו למתקשר. למנהל גם הקלטות השאלות, וגם של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
-  { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה, לפי המזהה: מוזיקה, take (הקלטה שהמתקשר הקליט בשיחה), או הקלטת שאלה (רק למנהל).', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music', 'take'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
+  { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה, לפי המזהה: מוזיקה, take (הקלטה שהמתקשר הקליט בשיחה), או הקלטת שאלה (רק למנהל).', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music', 'take', 'ext'] }, id: { type: 'INTEGER', description: 'לסוגים recording, music ו-take' }, path: { type: 'STRING', description: 'לסוג ext: שלוחה/קובץ במערכת, למשל 3/000' } }, required: ['type'] } },
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
 ];
 
@@ -348,6 +348,11 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
           if (asked !== phone) throw new Error('אין הרשאה: מתקשר יכול לשמוע רק את הקבצים שלו עצמו, לא של אחרים');
         }
         return listFiles(env, admin && args.phone ? await who(env, args.phone) : phone, { recordings: admin });
+      }
+      if (name === 'play_file' && args.type === 'ext') {
+        if (!system) throw new Error('אין מערכת משויכת לטלפון הזה');
+        state.play = await playableFile(env, { system, path: args.path, callId, fetchImpl });
+        return { will_play_after_your_answer: true };
       }
       if (name === 'play_file') { state.play = await filePath(env, { type: args.type, id: args.id, phone, admin }); return { will_play_after_your_answer: true }; }
       if (name === 'create_music') return startMusic(env, { cfg, key, phone, admin, prompt: args.description, lyrics: args.lyrics, singer: args.singer, ctx, fetchImpl });

@@ -766,12 +766,17 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   };
   const replies = [];
   const r = await handleEmail(env, { from: 'me@example.com', subject: 'שיעור', text: 'תעלה לשלוחה 3, מ-2 עד 14 שניות, בחלקים של 5, עם מוזיקה מ-9/000', attachments: [{ filename: 'shiur.mp3', mimeType: 'audio/mpeg', content: new Uint8Array([73, 68, 51, 1]).buffer }] },
-    { reply: async (to, subject, text) => replies.push({ to, subject, text }), fetchImpl: f });
+    { reply: async (m) => replies.push(m), fetchImpl: f });
   assert.equal(r.status, 'done');
   assert.deepEqual(results[0].uploaded, ['/3/008', '/3/009', '/3/010']); // after 007, the last number there
   assert.ok(y.files.has('/3/008.wav') && y.files.has('/3/010.wav'));
   assert.ok(![...y.files.keys()].some((k) => k.includes('tmp_'))); // the converted temporary file was deleted
-  assert.deepEqual(replies, [{ to: 'me@example.com', subject: 'Re: שיעור', text: 'הקובץ חולק לשלושה חלקים והועלה לשלוחה 3.' }]);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].to, 'me@example.com');
+  assert.equal(replies[0].subject, 'Re: שיעור');
+  assert.match(replies[0].html, /שיחה עם AI/); // the AI line's own design
+  assert.doesNotMatch(replies[0].html, /זמני|תפילות/);
+  assert.match(replies[0].html, /הקובץ חולק לשלושה חלקים/);
   const jobs = (await admin(env, 'GET', 'jobs', null, token)).data;
   assert.equal(jobs[0].status, 'ok');
   // an address that is not linked: nothing happens, no reply
@@ -848,4 +853,20 @@ test('record now: the caller records to # , the take is kept, then uploaded and 
   // a phone not linked to a system has no "record now"
   const plain = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: null });
   assert.ok(!plain.declarations.some((d) => d.name === 'start_recording'));
+});
+
+test('playing a file that is in the linked system: as is in the same system, copied from another one', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const y = fakeYemot();
+  const { playableFile } = await import('../src/files.js');
+  await putSetting(env, 'yemot_token', 'own:pw');
+  assert.equal(await playableFile(env, { system: { token: 'own:pw' }, path: '3/007', callId: 'c1', fetchImpl: y.fetchImpl }), '/3/007');
+  assert.equal(await playableFile(env, { system: { token: 'other:pw' }, path: 'ext:3/007.wav', callId: 'c1', fetchImpl: y.fetchImpl }), '/aiq/c1_play');
+  assert.ok(y.files.has('/aiq/c1_play.wav'));
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', callId: 'c2', system: { id: 1, name: 'x', token: 'own:pw' }, fetchImpl: y.fetchImpl });
+  await fns.run('play_file', { type: 'ext', path: '3/000' });
+  assert.equal(fns.state.play, '/3/000');
+  const none = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', callId: 'c3', system: null });
+  await assert.rejects(() => none.run('play_file', { type: 'ext', path: '3/000' }), /אין מערכת/);
 });

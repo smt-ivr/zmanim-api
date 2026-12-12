@@ -120,6 +120,18 @@ export async function sendMailBatch(env, mails) {
   return { failed };
 }
 
+/**
+ * A mail with its own sender name and address (on the same domain as the site's sender) and its own HTML,
+ * for separate services on this Worker (the AI line). Uses the same Resend account.
+ */
+export async function sendMailAs(env, { fromName, fromLocal, to, subject, html, text, headers }) {
+  const s = await mailSettings(env);
+  const domain = /@([^>\s]+)/.exec(s.mail_from)?.[1];
+  if (!domain) throw new HttpError(409, 'MAIL_OFF', 'כתובת השולח לא מוגדרת');
+  const addr = `${fromLocal}@${domain}`;
+  await postResend(s, 'emails', { from: `${fromName} <${addr}>`, to: [to], subject, html, text, reply_to: addr, ...(headers ? { headers } : {}) });
+}
+
 async function mailSettings(env) {
   const s = await getSettings(env);
   if (!s.mail_enabled || !s.resend_api_key || !s.mail_from) throw new HttpError(409, 'MAIL_OFF', 'שליחת מיילים אינה מוגדרת. הגדירו אותה בהגדרות השליטה');
