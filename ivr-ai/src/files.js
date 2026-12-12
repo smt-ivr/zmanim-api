@@ -4,8 +4,10 @@
 // Systems are connected in the admin page with their token (kept as given, by the admin's choice) and linked
 // to e-mail addresses and phones: mail from a linked address, or a call from a linked phone, works on that system.
 import { all, first, nowSec, run } from './data.js';
-import { download, remove, upload, yemotToken } from './yemot.js';
-import { encodeWav, mixMusic, parseWav, seconds, split, trim } from './wav.js';
+import { base64, download, remove, upload, yemotToken } from './yemot.js';
+import { findPhrase, makeMusic } from './gemini.js';
+import { geminiKey, getConfig } from './data.js';
+import { echo, encodeWav, mixMusic, parseWav, reverb, seconds, split, trim } from './wav.js';
 
 const API = 'https://www.call2all.co.il/ym/api/';
 
@@ -63,9 +65,15 @@ async function toWav(token, bytes, mime, filename, fetchImpl) {
  * Resolves a source to audio: "attachment:2" (of the e-mail), "ext:3/000" (a file in the system), "music:5"
  * (music the AI made), "recording:12" (a recorded question; admins only).
  */
-async function source(env, ctx, ref) {
+async function source(env, ctx, ref, { background = false } = {}) {
   const r = String(ref ?? '').trim();
   let m;
+  if ((m = /^generate:([\s\S]{2,})$/i.exec(r))) {
+    // background music made for this job: always without singing
+    const cfg = await getConfig(env);
+    const { bytes, mime } = await makeMusic({ key: await geminiKey(env), cfg: { ...cfg, musicVocals: 'none' }, prompt: `${m[1].trim()}. Soft background music for speech, steady and calm.`, fetchImpl: ctx.fetchImpl });
+    return toWav(ctx.system.token, bytes, mime, /mpeg|mp3/i.test(mime) ? 'music.mp3' : 'music.wav', ctx.fetchImpl);
+  }
   if ((m = /^attachment:(\d+)$/i.exec(r))) {
     const a = (ctx.attachments || [])[Number(m[1]) - 1];
     if (!a) throw new Error(`אין קובץ מצורף מספר ${m[1]}`);
@@ -86,6 +94,7 @@ async function source(env, ctx, ref) {
   if ((m = /^music:(\d+)$/i.exec(r))) {
     const row = await first(env, `SELECT * FROM ai_media WHERE id = ? AND status = 'ready'`, Number(m[1]));
     if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('קטע המוזיקה לא נמצא');
+    if (background && /מילים:/.test(row.prompt) && !ctx.allowSung) throw new Error('קטע המוזיקה הזה כולל שירה, ולא מתאים לרקע. לרקע השתמשו ב-generate:<תיאור> (מוזיקה בלי שירה), או אמרו במפורש שרוצים אותו עם השירה');
     return parseWav(new Uint8Array(await download(await yemotToken(env), `${row.path}.wav`, ctx.fetchImpl)));
   }
   if ((m = /^recording:(\d+)$/i.exec(r))) {
@@ -107,7 +116,21 @@ export async function runJob(env, ctx, params) {
   if (!folder) throw new Error('לא נאמר לאיזו שלוחה להעלות');
   let audio = await source(env, ctx, params.source);
   if (params.start != null || params.end != null) audio = trim(audio, params.start, params.end);
-  if (params.music?.source) audio = mixMusic(audio, await source(env, ctx, params.music.source), params.music);
+  for (const fx of Array.isArray(params.effects) ? params.effects.slice(0, 6) : []) {
+    let { from, to } = fx;
+    if (fx.phrase) {
+      // the words' place in the recording, found by listening (approximate); a little margin around them
+      const at = await findPhrase({ key: await geminiKey(env), cfg: await getConfig(env), wavBase64: base64(encodeWav(audio.samples, audio.rate)), phrase: fx.phrase, fetchImpl: ctx.fetchImpl });
+      from = Math.max(0, at.start - 0.1); to = at.end + 0.1;
+    }
+    if (fx.type === 'echo') audio = echo(audio, { ...fx, from, to });
+    else if (fx.type === 'reverb') audio = reverb(audio, { ...fx, from, to });
+    else throw new Error(`אפקט לא מוכר: ${fx.type}`);
+  }
+  if (params.music?.source) {
+    const music = await source(env, { ...ctx, allowSung: params.music.allow_singing === true }, params.music.source, { background: true });
+    audio = mixMusic(audio, music, params.music);
+  }
   const parts = params.split_every ? split(audio, params.split_every) : [audio];
   const name = String(params.name ?? '').trim();
   if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
@@ -152,3 +175,9 @@ export async function playableFile(env, { system, path, callId, fetchImpl = fetc
   return upload(own, playCopy(callId), bytes, fetchImpl, 'audio/wav');
 }
 export const playCopy = (callId) => `/aiq/${String(callId).replace(/[^a-z0-9]/gi, '').slice(-40) || 'call'}_play`;
+
+/** Long jobs (music made for the job): run after the reply, so the call is not kept waiting. */
+export const isLong = (params) => /^generate:/i.test(String(params?.source ?? '')) || /^generate:/i.test(String(params?.music?.source ?? ''));
+
+/** The caller's last jobs (to tell whether a long one has finished). */
+export const recentJobs = (env, who, limit = 5) => all(env, `SELECT id, status, request, result, at FROM ai_jobs WHERE who = ? ORDER BY id DESC LIMIT ?`, who, limit);
