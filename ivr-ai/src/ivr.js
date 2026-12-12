@@ -9,7 +9,7 @@ import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhon
 import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
-import { systemFor } from './files.js';
+import { recentTakes, saveTake, systemFor } from './files.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -52,6 +52,7 @@ const T = {
   errorEnd: 'אירעה תקלה. נסו שוב מאוחר יותר',
   callMax: 'הגעתם למספר השאלות המרבי לשיחה אחת',
   newConversation: 'מתחילים שיחה חדשה',
+  takeSaved: 'ההקלטה נשמרה. אמרו לאיזו שלוחה להעלות אותה, ואם לערוך אותה, למשל לחתוך או להוסיף מוזיקה. אפשר גם לבקש לשמוע אותה',
 };
 
 const limitLine = (per) => `ניצלתם את מכסת השאלות ${speakPer(per)}`.trim();
@@ -105,6 +106,7 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } 
     if (!rules.allowed) return reply(endCall([T.denied]));
     const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     c.conv = await getCall(env, c.callId);
+    c.system = await systemFor(env, { phone }); // a system linked to the caller: audio jobs and recordings
     const q = lastQuestion(p);
     if (c.conv.restart) {
       // Yemot entered the extension again after "a new conversation": start it (values from before are ignored)
@@ -153,6 +155,7 @@ async function newConversation(c, n, lines) {
 async function onQuestion(c, { n, value }) {
   const { env, cfg, rules, callId } = c;
   const name = `q${n}`;
+  if (c.conv.take === n) return onTake(c, n); // the recording the caller made on purpose ("record now")
   const saved = await first(env, `SELECT * FROM ai_messages WHERE call_id = ? AND q_name = ?`, callId, name);
   if (saved) return after(c, n, saved); // Yemot repeated the request
 
@@ -169,7 +172,7 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, system: await systemFor(env, { phone: c.phone }), fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, system: c.system, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
@@ -181,7 +184,7 @@ async function onQuestion(c, { n, value }) {
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
@@ -230,7 +233,28 @@ async function callerInfo(c) {
     `בשיחה אחת מותרות ${rules.perCall} שאלות. בשיחה הנוכחית נשאלו לפני השאלה הזו ${inCall}.`,
     next,
   ];
+  const takes = c.system ? await recentTakes(env, phone, 3) : [];
+  if (takes.length) lines.push(`הקלטות שהמתקשר הקליט לשלוחות (מהחדשה): ${takes.map((t) => `take:${t.id}${t.call_id === c.callId ? ' (בשיחה הזו)' : ''}`).join(', ')}.`);
   return lines.join('\n');
+}
+
+/**
+ * "Record now": the caller records after the beep and ends with #. Name, re-enter, record, folder, file name,
+ * # saves at once (no menu), kept on hang-up, no append, at least 1 second, at most takeMaxSec.
+ */
+async function recordTake(c, lines, n) {
+  await run(c.env, `INSERT INTO ai_calls (call_id, from_id, base, restart, at, take) VALUES (?, 0, 0, 0, ?, ?) ON CONFLICT(call_id) DO UPDATE SET take = excluded.take`, c.callId, nowSec(), n);
+  const s = msg(lines) || 't-הקליטו אחרי הצליל, ובסיום הקישו סולמית';
+  return `read=${s}=${[`q${n}`, 'no', 'record', REC_FOLDER, recName(c.callId, n), 'no', 'yes', 'no', 1, c.cfg.takeMaxSec].join(',')}`;
+}
+
+/** The take arrived: kept for the caller (as take:<id>), and the next question asks what to do with it. */
+async function onTake(c, n) {
+  const id = await saveTake(c.env, { phone: c.phone, callId: c.callId, qName: `q${n}`, path: `${REC_FOLDER}/${recName(c.callId, n)}` });
+  await run(c.env, `UPDATE ai_calls SET take = NULL WHERE call_id = ?`, c.callId);
+  c.conv.take = null;
+  console.log('[ivr-ai] take', id, c.phone);
+  return listen(c, [T.takeSaved], n + 1);
 }
 
 /** Where a call's spoken answer is uploaded (no extension). */
@@ -246,6 +270,13 @@ async function hangup(env, p, fetchImpl) {
     const q = lastQuestion(p);
     const token = await yemotToken(env);
     if (!q || !token) return;
+    const conv = await first(env, `SELECT take FROM ai_calls WHERE call_id = ?`, String(p.ApiCallId));
+    if (conv?.take === q.n + 1 && normalizePhone(p.ApiPhone)) {
+      // hung up while recording on purpose: Yemot kept it (saved on hang-up), so it is registered, not deleted
+      await saveTake(env, { phone: normalizePhone(p.ApiPhone), callId: String(p.ApiCallId), qName: `q${q.n + 1}`, path: `${REC_FOLDER}/${recName(p.ApiCallId, q.n + 1)}` });
+      await remove(token, `${answerPath(p.ApiCallId, q.n)}.wav`, fetchImpl);
+      return;
+    }
     await Promise.all([remove(token, `${answerPath(p.ApiCallId, q.n)}.wav`, fetchImpl), remove(token, `${REC_FOLDER}/${recName(p.ApiCallId, q.n + 1)}.wav`, fetchImpl)]);
   } catch (e) { console.error('[ivr-ai] hangup', e?.message || e); }
 }
@@ -272,6 +303,7 @@ async function after(c, n, row) {
   const lines = [row.audio ? { file: row.audio } : row.answer, row.play ? { file: row.play } : '', row.audio && row.spokenTail === t.text ? '' : t.text];
   if (t.kind === 'hangup' || t.kind === 'end') return endCall(lines); // asked to, or a limit was reached: hang up
   if (t.kind === 'restart') return newConversation(c, n, lines);
+  if (t.kind === 'record') return recordTake(c, lines, n + 1);
   return listen(c, lines, n + 1);
 }
 
@@ -280,6 +312,7 @@ async function tail(c, row) {
   const { env, cfg, rules, callId } = c;
   if (row.hangup) return { kind: 'hangup', text: '' };
   if (row.newConversation) return { kind: 'restart', text: T.newConversation };
+  if (row.record) return { kind: 'record', text: '' };
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return { kind: 'end', text: lastLine(rules.per) };
   if ((await callCount(env, c)) >= rules.perCall) return { kind: 'restart', text: `${T.callMax}. ${T.newConversation}` }; // the period's limit still allows: a new conversation
   return { kind: 'listen', text: cfg.nextPrompt };

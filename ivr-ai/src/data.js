@@ -59,6 +59,16 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // Recordings a caller made on purpose in a call ("record now"), to upload to an extension and edit.
+  `CREATE TABLE IF NOT EXISTS ai_takes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    q_name TEXT NOT NULL,
+    path TEXT NOT NULL,                       -- in the AI line's own system: "/aiq/<call>_<n>" (no extension)
+    at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ai_takes_q ON ai_takes (call_id, q_name)`,
   // Audio jobs (by e-mail or by phone): what was asked and what came of it.
   `CREATE TABLE IF NOT EXISTS ai_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -119,7 +129,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -178,6 +188,7 @@ export const DEFAULTS = {
   temperature: 0.7,
   maxChars: 600,          // an answer is cut (at the end of a sentence) after this many characters
   timeoutSec: 30,
+  takeMaxSec: 900,        // the longest recording a caller makes on purpose ("record now")
   backupModel: 'gemini-3.5-flash-lite', // asked too when the answer model is slow; the first reply wins ('' = off)
   backupAfterSec: 8,         // the whole reply, a web search included
   history: true,          // the AI sees the earlier questions and answers of the same call
@@ -226,6 +237,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     temperature: num(c.temperature, 0, 2, base.temperature),
     maxChars: int(c.maxChars, 50, 4000, base.maxChars),
     timeoutSec: int(c.timeoutSec, 3, 60, base.timeoutSec),
+    takeMaxSec: int(c.takeMaxSec, 10, 3600, base.takeMaxSec),
     backupModel: c.backupModel === '' ? '' : /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.backupModel ?? '')) ? String(c.backupModel) : base.backupModel,
     backupAfterSec: int(c.backupAfterSec, 0, 50, base.backupAfterSec),
     history: bool(c.history, base.history),

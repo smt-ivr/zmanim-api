@@ -180,9 +180,10 @@ async function phoneInfo(env, cfg, phone) {
 export const FILE_NOTE = [
   'יש לך כלים לקבצי שמע במערכת ימות המשיח של המשתמש:',
   'audio_job: העלאת קובץ לשלוחה, עם חיתוך (start ו-end בשניות), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
-  'מקור (source): attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
+  'מקור (source): take:<מספר> להקלטה שהמתקשר הקליט בשיחה, attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
   'בלי name הקובץ מקבל את המספר הפנוי הבא בשלוחה. בחלוקה לחלקים כל חלק מקבל מספר משלו. זמנים כמו "דקה וחצי" המר לשניות (90).',
   'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה.',
+  'start_recording: כשהמתקשר רוצה להקליט עכשיו (הודעה, שיעור, ברכה) כדי להעלות לשלוחה. אחרי התשובה שלך הוא ישמע צליל, יקליט ויסיים בסולמית. כתוב רק משפט קצר כמו "הקליטו אחרי הצליל, ובסיום הקישו סולמית". אחרי ההקלטה היא נשמרת כ-take:<מספר>, ואז שאל לאיזו שלוחה להעלות ואם לערוך. אפשר להשמיע לו אותה עם play_file מסוג take.',
   'אם חסר פרט הכרחי (לאן להעלות, איזה קובץ), שאל במקום לנחש. אחרי הביצוע אמור בדיוק לאן הועלה כל קובץ.',
 ].join('\n');
 
@@ -207,7 +208,7 @@ export const FILE_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        source: { type: 'STRING', description: 'attachment:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
+        source: { type: 'STRING', description: 'take:<מספר> | attachment:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
         folder: { type: 'STRING', description: 'השלוחה להעלאה, למשל 3 או 1/2' },
         name: { type: 'STRING', description: 'שם הקובץ (לא חובה), למשל 005' },
         start: { type: 'NUMBER', description: 'מאיזו שנייה (לא חובה)' },
@@ -218,6 +219,7 @@ export const FILE_DECLARATIONS = [
       required: ['source', 'folder'],
     },
   },
+  { name: 'start_recording', description: 'המתקשר יקליט עכשיו קובץ (אחרי התשובה: צליל, הקלטה, וסולמית לסיום).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_folder', description: 'רשימת הקבצים בשלוחה של המערכת.', parameters: { type: 'OBJECT', properties: { folder: { type: 'STRING', description: 'השלוחה, למשל 3 או 1/2. ריק = השלוחה הראשית' } } } },
 ];
 
@@ -254,7 +256,7 @@ const CALL_DECLARATIONS = [
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'new_conversation', description: 'התחלת שיחה חדשה מההתחלה אחרי התשובה הנוכחית.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_my_files', description: 'קטעי המוזיקה שנוצרו למתקשר. למנהל גם הקלטות השאלות, וגם של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
-  { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה, לפי המזהה מהרשימה: מוזיקה, או הקלטה (רק למנהל).', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
+  { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה, לפי המזהה: מוזיקה, take (הקלטה שהמתקשר הקליט בשיחה), או הקלטת שאלה (רק למנהל).', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music', 'take'] }, id: { type: 'INTEGER' } }, required: ['type', 'id'] } },
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
 ];
 
@@ -298,7 +300,7 @@ const BROWSE_DECLARATION = {
 
 export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, fetchImpl = fetch }) {
   const files = system ? fileTools(env, { system, admin, phone, via: 'phone', who: phone, fetchImpl }) : null;
-  const state = { hangup: false, newConversation: false, tokens: 0, play: null, browsed: false, secrets: [] };
+  const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [] };
   const canBrowse = !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
@@ -309,6 +311,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
     rounds: canBrowse ? 10 : 4,
     note: [files ? `${FILE_NOTE}\nהמערכת של המתקשר: ${system.name}.` : '', canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : ''].filter(Boolean).join('\n\n'),
     async run(name, args) {
+      if (files && name === 'start_recording') { state.record = true; return { will_record_after_your_answer: true }; }
       if (files && (name === 'audio_job' || name === 'list_folder')) return files.run(name, args);
       if (name === 'web_browser') {
         if (!real) throw new Error('אין הרשאה לגלישה באתרים');

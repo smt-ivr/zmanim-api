@@ -799,3 +799,53 @@ test('audio jobs by phone: a linked phone gets the file tools for its system; ot
   const other = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: null });
   assert.ok(!other.declarations.some((d) => d.name === 'audio_job'));
 });
+
+test('record now: the caller records to # , the take is kept, then uploaded and edited; a hang-up while recording keeps it', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env, key } = await setup();
+  await putSetting(env, 'yemot_token', '0770000000:pw');
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', takeMaxSec: 600 }));
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '0507771111', 1, 1)`).run();
+  const y = fakeYemot();
+  const steps = [];
+  const asked = [];
+  const f = async (url, opts) => {
+    if (!String(url).includes('generativelanguage')) return y.fetchImpl(url, opts);
+    const b = JSON.parse(opts.body);
+    asked.push(b);
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [steps.shift()] } }] }));
+  };
+  const base = { key, ApiPhone: '0507771111', ApiCallId: 'rec1' };
+  steps.push({ functionCall: { name: 'start_recording', args: {} } }, { text: 'הקליטו אחרי הצליל, ובסיום הקישו סולמית.' });
+  const r1 = await call(env, { ...base, q1: 'אני רוצה להקליט הודעה לשלוחה' }, f);
+  assert.equal(r1, 'read=t-הקליטו אחרי הצליל ובסיום הקישו סולמית=q2,no,record,/aiq,rec1_2,no,yes,no,1,600');
+  // Yemot recorded to /aiq/rec1_2 (the caller pressed #)
+  y.files.set('/aiq/rec1_2.wav', globalThis.__wav.encodeWav(new Int16Array(8000 * 6).fill(4000), 8000));
+  const r2 = await call(env, { ...base, q1: 'x', q2: '/aiq/rec1_2.wav' }, f);
+  assert.match(r2, /^read=t-ההקלטה נשמרה.*=q3,no,voice/);
+  const take = await env.DB.prepare(`SELECT * FROM ai_takes`).first();
+  assert.equal(take.path, '/aiq/rec1_2');
+  // the AI knows the take; it plays it back, then uploads it trimmed to extension 4
+  steps.push({ functionCall: { name: 'play_file', args: { type: 'take', id: take.id } } }, { text: 'הנה מה שהקלטת.' });
+  const r3 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'תשמיע לי' }, f);
+  assert.match(asked.at(-2).systemInstruction.parts[0].text, new RegExp(`take:${take.id} \\(בשיחה הזו\\)`));
+  assert.match(r3, /^read=t-הנה מה שהקלטת\.f-\/aiq\/rec1_2\./);
+  steps.push({ functionCall: { name: 'audio_job', args: { source: `take:${take.id}`, folder: '4', start: 1 } } }, { text: 'הועלה לשלוחה 4 כקובץ 000.' });
+  const r4 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x', q4: 'תעלה לשלוחה 4 בלי השנייה הראשונה' }, f);
+  assert.match(r4, /^read=t-הועלה לשלוחה 4/);
+  const up = globalThis.__wav.parseWav(y.files.get('/4/000.wav'));
+  assert.equal(up.samples.length, 8000 * 5);
+  // another phone cannot use this take
+  const other = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: { id: 1, name: 'x', token: 't' }, fetchImpl: y.fetchImpl });
+  await assert.rejects(() => other.run('audio_job', { source: `take:${take.id}`, folder: '4' }), /לא נמצאה/);
+  // hanging up in the middle of a recording: kept and registered, not deleted
+  steps.push({ functionCall: { name: 'start_recording', args: {} } }, { text: 'הקליטו.' });
+  await call(env, { ...base, ApiCallId: 'rec2', q1: 'להקליט' }, f);
+  y.files.set('/aiq/rec2_2.wav', globalThis.__wav.encodeWav(new Int16Array(800), 8000));
+  await handleIvr(new Request('https://x/talk?' + new URLSearchParams({ ...base, ApiCallId: 'rec2', q1: 'להקליט', hangup: 'yes' })), env, { fetchImpl: f });
+  assert.ok(y.files.has('/aiq/rec2_2.wav'));
+  assert.equal((await env.DB.prepare(`SELECT COUNT(*) AS n FROM ai_takes WHERE call_id = 'rec2'`).first()).n, 1);
+  // a phone not linked to a system has no "record now"
+  const plain = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: null });
+  assert.ok(!plain.declarations.some((d) => d.name === 'start_recording'));
+});
