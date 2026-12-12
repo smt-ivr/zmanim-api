@@ -916,3 +916,40 @@ test('effects: echo and reverb on a range; background music: no sung song unless
   await Promise.all(waits);
   assert.equal((await inCall.run('job_status', {})).jobs[0].status, 'הסתיים');
 });
+
+test('e-mail uploads: a plain upload goes as is (Yemot converts it); a conversion still in progress is waited for; an empty result is not uploaded', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const { encodeWav, parseWav } = globalThis.__wav;
+  const y = fakeYemot();
+  const { fileTools } = await import('../src/tools.js');
+  const system = { id: 1, name: 'x', token: '0770000000:pw' };
+  const mp3 = new Uint8Array([73, 68, 51, 4, 0, 0, 1, 2, 3]);
+  // plain: the original bytes are uploaded to the extension, nothing converted here
+  let sentFile = null;
+  const f = async (url, opts = {}) => { if (String(url).includes('UploadFile')) sentFile = opts.body.get('file'); return y.fetchImpl(url, opts); };
+  const t1 = fileTools(env, { system, via: 'email', who: 'me@example.com', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: f });
+  const r1 = await t1.run('audio_job', { source: 'attachment:1', folder: '6' });
+  assert.deepEqual(r1.uploaded, ['/6/000']);
+  assert.equal(sentFile.name, 'audio.mp3');
+  assert.equal(new Uint8Array(await sentFile.arrayBuffer()).length, mp3.length);
+  // with an edit: Yemot converts it, the first download is still empty (converting), then the file is there
+  let downloads = 0;
+  const slow = async (url, opts = {}) => {
+    if (String(url).includes('DownloadFile') && String(url).includes('tmp_') && downloads++ === 0) return new Response(encodeWav(new Int16Array(0), 8000), { headers: { 'Content-Type': 'audio/wav' } });
+    return y.fetchImpl(url, opts);
+  };
+  const t2 = fileTools(env, { system, via: 'email', who: 'me@example.com', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: slow });
+  const { runJob } = await import('../src/files.js');
+  const r2 = await runJob(env, { system, via: 'email', who: 'x', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: slow, waitMs: 1 }, { source: 'attachment:1', folder: '6', start: 1, end: 3 });
+  assert.equal(parseWav(y.files.get(r2.uploaded[0] + '.wav')).samples.length, 2 * 8000);
+  assert.ok(downloads >= 2);
+  // a WAV whose length field is 0 is read to its end
+  const w = encodeWav(new Int16Array(8000).fill(100), 8000); new DataView(w.buffer).setUint32(40, 0, true);
+  assert.equal(parseWav(w).samples.length, 8000);
+  // a conversion that stays empty: an error, nothing uploaded
+  const empty = async (url, opts = {}) => (String(url).includes('DownloadFile') && String(url).includes('tmp_') ? new Response(encodeWav(new Int16Array(0), 8000), { headers: { 'Content-Type': 'audio/wav' } }) : y.fetchImpl(url, opts));
+  const before = y.files.size;
+  await assert.rejects(() => runJob(env, { system, via: 'email', who: 'x', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: empty, waitMs: 1 }, { source: 'attachment:1', folder: '6', start: 0, end: 2 }), /לא הצליחו להמיר/);
+  assert.equal(y.files.size, before);
+});

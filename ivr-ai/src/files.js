@@ -50,15 +50,30 @@ async function nextNumber(token, folder, fetchImpl) {
 const pad = (n) => String(n).padStart(3, '0');
 
 /** Any audio file -> telephone WAV: uploaded to Yemot to convert, downloaded back, the temporary file deleted. */
-async function toWav(token, bytes, mime, filename, fetchImpl) {
+async function toWav(token, bytes, mime, filename, fetchImpl, { wait = 1500, tries = 8 } = {}) {
   if (/wav/i.test(mime || '') || /\.wav$/i.test(filename || '')) {
-    try { return parseWav(bytes); } catch { /* not plain PCM: let Yemot convert it */ }
+    try { const a = parseWav(bytes); if (seconds(a) >= 0.3) return a; } catch { /* not plain PCM: let Yemot convert it */ }
   }
   const tmp = `/aiq/tmp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const path = await upload(token, tmp, bytes, fetchImpl, mime || 'application/octet-stream', filename);
-  try { return parseWav(new Uint8Array(await download(token, `${path}.wav`, fetchImpl))); }
-  finally { await remove(token, `${path}.wav`, fetchImpl); }
+  try {
+    // Yemot may still be converting: wait until the file is there and no longer growing
+    let last = -1, audio = null;
+    for (let i = 0; i < tries; i++) {
+      try {
+        audio = parseWav(new Uint8Array(await download(token, `${path}.wav`, fetchImpl)));
+        if (audio.samples.length > 0 && audio.samples.length === last) break;
+        last = audio.samples.length;
+      } catch { /* not ready yet */ }
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, wait));
+    }
+    if (!audio || seconds(audio) < 0.3) throw new Error('ימות המשיח לא הצליחו להמיר את הקובץ (התקבל קובץ ריק). נסו לשלוח אותו כ-MP3 או WAV');
+    return audio;
+  } finally { await remove(token, `${path}.wav`, fetchImpl); }
 }
+
+/** A job with nothing to change: the original goes straight to the extension, and Yemot converts it. */
+const plainUpload = (p) => /^attachment:/i.test(String(p.source ?? '')) && p.start == null && p.end == null && !p.split_every && !p.music?.source && !(Array.isArray(p.effects) && p.effects.length);
 
 // ------------------------------------------------------------------ a job
 /**
@@ -72,12 +87,12 @@ async function source(env, ctx, ref, { background = false } = {}) {
     // background music made for this job: always without singing
     const cfg = await getConfig(env);
     const { bytes, mime } = await makeMusic({ key: await geminiKey(env), cfg: { ...cfg, musicVocals: 'none' }, prompt: `${m[1].trim()}. Soft background music for speech, steady and calm.`, fetchImpl: ctx.fetchImpl });
-    return toWav(ctx.system.token, bytes, mime, /mpeg|mp3/i.test(mime) ? 'music.mp3' : 'music.wav', ctx.fetchImpl);
+    return toWav(ctx.system.token, bytes, mime, /mpeg|mp3/i.test(mime) ? 'music.mp3' : 'music.wav', ctx.fetchImpl, { wait: ctx.waitMs ?? 1500 });
   }
   if ((m = /^attachment:(\d+)$/i.exec(r))) {
     const a = (ctx.attachments || [])[Number(m[1]) - 1];
     if (!a) throw new Error(`אין קובץ מצורף מספר ${m[1]}`);
-    return toWav(ctx.system.token, a.bytes, a.mime, a.filename, ctx.fetchImpl);
+    return toWav(ctx.system.token, a.bytes, a.mime, a.filename, ctx.fetchImpl, { wait: ctx.waitMs ?? 1500 });
   }
   if (/^ext:/i.test(r)) {
     const p = r.slice(4).replace(/^ivr2:/, '').replace(/^\/+/, '').replace(/\.wav$/i, '');
@@ -114,6 +129,19 @@ export async function runJob(env, ctx, params) {
   const t0 = Date.now();
   const folder = cleanFolder(params.folder);
   if (!folder) throw new Error('לא נאמר לאיזו שלוחה להעלות');
+  if (plainUpload(params)) {
+    const a = (ctx.attachments || [])[Number(String(params.source).split(':')[1]) - 1];
+    if (!a) throw new Error(`אין קובץ מצורף מספר ${String(params.source).split(':')[1]}`);
+    if (!a.bytes?.length) throw new Error('הקובץ המצורף ריק');
+    const name = String(params.name ?? '').trim();
+    if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
+    const fileName = name || pad(await nextNumber(ctx.system.token, folder, ctx.fetchImpl));
+    const path = await upload(ctx.system.token, `/${folder}/${fileName}`, a.bytes, ctx.fetchImpl, a.mime || 'application/octet-stream', a.filename);
+    const result = { uploaded: [path], parts: 1, converted_by: 'ימות המשיח', size_kb: Math.round(a.bytes.length / 1024) };
+    await run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'ok', ?, ?)`,
+      ctx.system.id, ctx.via, ctx.who, JSON.stringify(params).slice(0, 2000), JSON.stringify(result), Date.now() - t0, nowSec());
+    return result;
+  }
   let audio = await source(env, ctx, params.source);
   if (params.start != null || params.end != null) audio = trim(audio, params.start, params.end);
   for (const fx of Array.isArray(params.effects) ? params.effects.slice(0, 6) : []) {
@@ -131,6 +159,7 @@ export async function runJob(env, ctx, params) {
     const music = await source(env, { ...ctx, allowSung: params.music.allow_singing === true }, params.music.source, { background: true });
     audio = mixMusic(audio, music, params.music);
   }
+  if (seconds(audio) < 0.3) throw new Error('התוצאה ריקה (פחות משליש שנייה), ולכן לא הועלתה');
   const parts = params.split_every ? split(audio, params.split_every) : [audio];
   const name = String(params.name ?? '').trim();
   if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);

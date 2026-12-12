@@ -11,7 +11,8 @@ export function parseWav(bytes) {
   for (let o = 12; o + 8 <= b.length;) {
     const id = tag(o), size = v.getUint32(o + 4, true);
     if (id === 'fmt ') fmt = { format: v.getUint16(o + 8, true), channels: v.getUint16(o + 10, true), rate: v.getUint32(o + 12, true), bits: v.getUint16(o + 22, true) };
-    if (id === 'data') { data = { start: o + 8, size: Math.min(size, b.length - o - 8) }; break; }
+    // some recorders leave the length 0 (or the maximum): then the data runs to the end of the file
+    if (id === 'data') { data = { start: o + 8, size: size && size <= b.length - o - 8 ? size : b.length - o - 8 }; break; }
     o += 8 + size + (size % 2);
   }
   if (!fmt || !data) throw new Error('קובץ WAV פגום');
