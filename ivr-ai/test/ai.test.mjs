@@ -1138,3 +1138,23 @@ test('a client\u2019s instructions and topics limit: for the client\u2019s phone
   assert.match(replies[0].html, /אני יכול לעזור רק בנושאים האלה: ימות המשיח/);
   assert.doesNotMatch(replies[0].html, /מזג האוויר נאה/);
 });
+
+test('a client: its own "say how many questions are left"; questions about the service pass a topics limit', async () => {
+  const { env, key } = await setup();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'ssss:pw1', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, topics, say_remaining, created_at, updated_at) VALUES ('בלי', 1, '1', '', '0506161616', 'ימות המשיח', 0, 1, 1), ('עם', 1, '1', '', '0506262626', '', 1, 1, 1)`).run();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', sayRemaining: true }));
+  assert.doesNotMatch(await call(env, { key, ApiPhone: '0506161616', ApiCallId: 'a' }), /נותרו/); // the client said no
+  assert.match(await call(env, { key, ApiPhone: '0506262626', ApiCallId: 'b' }), /נותרו לכם 10 שאלות/);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', sayRemaining: false }));
+  assert.match(await call(env, { key, ApiPhone: '0506262626', ApiCallId: 'c' }), /נותרו/); // the client's yes wins
+  // a limited client asks how many questions are left: no guard, the answer as is
+  const { aboutTheService } = await import('../src/gemini.js');
+  assert.ok(aboutTheService('כמה שאלות נשארו לי היום?'));
+  assert.ok(aboutTheService('מה המכסה שלי'));
+  assert.ok(!aboutTheService('מה מזג האוויר מחר'));
+  const bodies = [];
+  const f = async (url, opts) => { const b = JSON.parse(opts.body); bodies.push(b); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'נשארו לך 9 שאלות.' }] } }] })); };
+  assert.match(await call(env, { key, ApiPhone: '0506161616', ApiCallId: 'd', q1: 'כמה שאלות נשארו לי היום?' }, f), /^read=t-נשארו לך 9 שאלות/);
+  assert.ok(!bodies.some((b) => /שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')));
+});

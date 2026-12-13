@@ -155,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -343,6 +343,7 @@ export function rulesFor(cfg, row, phone = row?.phone, group = null, client = nu
     instructions: layer(layer(layer(cfg.instructions, g.instructions, g.instr_mode), k.instructions, k.instr_mode), r.instructions, r.instr_mode),
     topics: admin ? '' : String(r.topics || k.topics || g.topics || cfg.topics || '').trim(), // the admin is never limited
     clientName: k.name || '',
+    sayRemaining: k.say_remaining == null ? cfg.sayRemaining : !!k.say_remaining, // the client's own choice, else the general one
   };
 }
 
