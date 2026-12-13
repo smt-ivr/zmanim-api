@@ -523,6 +523,9 @@ async function openPhone(phone) {
     '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
     '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (p.music_per_day ?? '') + '" placeholder="' + (p.group_name ? 'מהקבוצה' : 'כללי') + ': ' + (p.eff_music ?? cfg.musicPerDay) + '"></label></div>' +
     '<p class="hint">שדה ריק לוקח את ההגדרה מהקבוצה, ואם אין קבוצה, מההגדרה הכללית. הגבלה אישית לא נספרת במכסה המשותפת של הקבוצה.</p>' +
+    '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד</div>' +
+    '<textarea name="topics" rows="2" maxlength="1000" placeholder="' + esc(p.eff_topics && !p.topics ? 'מהקבוצה או מההגדרה הכללית: ' + p.eff_topics : 'למשל: מערכות טלפוניות בימות המשיח') + '">' + esc(p.topics || '') + '</textarea>' +
+    '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה (או מהקבוצה ומההגדרה הכללית).</p>' +
     '<div class="section-t">' + ic('spark') + ' הנחיות אישיות ל-AI</div>' +
     '<textarea name="instructions" rows="4" maxlength="8000" placeholder="למשל: ענה תמיד באנגלית. או: המתקשר הוא תלמיד, הסבר בפשטות">' + esc(p.instructions) + '</textarea>' +
     '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (p.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
@@ -543,7 +546,7 @@ async function openPhone(phone) {
       await api('phones/' + encodeURIComponent(target), { method: 'PUT', body: {
         name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'pper') || null, per_call: f.get('per_call'),
         group_id: f.get('group_id') || null, music_per_day: f.get('music_per_day'),
-        instructions: f.get('instructions'), instr_mode: f.get('instr_mode'),
+        instructions: f.get('instructions'), instr_mode: f.get('instr_mode'), topics: f.get('topics') || '',
       } });
       d.close(); toast('נשמר'); if (state.tab === 'phones') viewPhones().catch(fail);
     } catch (e) { $('#perr').textContent = e.message; }
@@ -591,7 +594,10 @@ async function openGroup(id) {
     '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (v.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
     '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (v.music_per_day ?? '') + '" placeholder="כללי: ' + cfg.musicPerDay + '"></label>' +
     sw('shared', v.shared, 'מכסה משותפת', 'השאלות והמוזיקה של כל חברי הקבוצה נספרים יחד, ולא לכל טלפון בנפרד') +
-    '</div><div class="section-t">' + ic('spark') + ' הנחיות ל-AI לחברי הקבוצה</div>' +
+    '</div><div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד לחברי הקבוצה</div>' +
+    '<textarea name="topics" rows="2" maxlength="1000" placeholder="ריק = כמו בהגדרה הכללית">' + esc(v.topics || '') + '</textarea>' +
+    '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה.</p>' +
+    '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI לחברי הקבוצה</div>' +
     '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions) + '</textarea>' +
     '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
     '<label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="replace"' + (v.instr_mode === 'replace' ? ' checked' : '') + '> במקום ההנחיות הכלליות</label></div>' +
@@ -608,7 +614,7 @@ async function openGroup(id) {
   $('#gsave').onclick = async () => {
     const f = new FormData($('#gfm'));
     const body = { name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'gp') || null, per_call: f.get('per_call'), music_per_day: f.get('music_per_day'),
-      shared: f.has('shared'), instructions: f.get('instructions'), instr_mode: f.get('instr_mode') };
+      shared: f.has('shared'), instructions: f.get('instructions'), instr_mode: f.get('instr_mode'), topics: f.get('topics') || '' };
     try {
       const r = await api(id ? 'groups/' + id : 'groups', { method: id ? 'PUT' : 'POST', body });
       toast('נשמר'); viewGroups().catch(fail);
@@ -655,6 +661,9 @@ async function viewRules() {
     '<label class="f">כמה שאלות בשיחה אחת<input name="perCall" type="number" min="1" max="100" value="' + c.perCall + '"></label>' +
     sw('sayRemaining', c.sayRemaining, 'להשמיע כמה שאלות נותרו', 'בתחילת השיחה: "נותרו לכם 7 שאלות היום"') +
     '</div><p class="hint">שאלה נספרת רק כשהתקבלה עליה תשובה. תקלה לא נספרת. לטלפון מסוים אפשר לקבוע מכסה אחרת.</p>' +
+    '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד (לכל המתקשרים)</div>' +
+    '<textarea name="topics" rows="2" maxlength="1000" placeholder="למשל: מערכות טלפוניות בימות המשיח, שלוחות, העלאה ועריכה של קבצים">' + esc(c.topics || '') + '</textarea>' +
+    '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה. מנהל לא מוגבל.</p>' +
     '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI (לכל המתקשרים)</div>' +
     '<textarea name="instructions" rows="8" maxlength="8000">' + esc(c.instructions) + '</textarea>' +
     '<p class="hint">ההנחיות נשלחות ל-Gemini בכל שאלה, כהוראות מערכת. כאן קובעים על מה מותר ואסור לדבר, באיזה סגנון לענות, ומה לומר כשנשאלים על נושא אסור. לטלפון מסוים אפשר להוסיף הנחיות או להחליף אותן. ' +
@@ -671,7 +680,7 @@ async function viewRules() {
     try {
       await api('config', { method: 'PUT', body: {
         enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), adminName: f.get('adminName') || '', maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
-        instructions: f.get('instructions'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
+        instructions: f.get('instructions'), topics: f.get('topics') || '', greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
       } });
       toast('נשמר');
     } catch (err) { fail(err); }

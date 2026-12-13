@@ -374,14 +374,15 @@ const BROWSE_DECLARATION = {
   },
 };
 
-export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, systems = null, fetchImpl = fetch }) {
+export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, systems = null, limited = false, fetchImpl = fetch }) {
   systems = systems || (system ? [system] : []);
   const files = systems.length ? fileTools(env, { systems, admin, phone, via: 'phone', who: phone, ctx, fetchImpl }) : null;
   const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [] };
-  const canBrowse = !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
+  // limited to topics: no web search, browsing or music (the tools that lead elsewhere)
+  const canBrowse = !limited && !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
-  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || cfg.webSearch) && (d.name !== 'create_music' || cfg.musicEnabled)), ...(adm ? adm.declarations : [])];
+  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
   return {
     state,
     declarations,

@@ -6,7 +6,7 @@
 // highest name present. Answers are saved per (ApiCallId, name): a repeated request answers the same
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
-import { ask, speak } from './gemini.js';
+import { ask, offTopicText, onTopic, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
 import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
@@ -174,19 +174,26 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, systems: c.systems, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, systems: c.systems, limited: !!rules.topics, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
     const r = await ask({
       key, cfg, question: value, audio, history, fetchImpl: c.fetchImpl,
-      instructions: [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), account, priorityNote(rules.instructions)].filter(Boolean).join('\n\n'),
+      instructions: [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), account, priorityNote([rules.instructions, rules.topics && `מותר לדבר רק על: ${rules.topics}`].filter(Boolean).join('\n'))].filter(Boolean).join('\n\n'),
       functions: fns,
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
     row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    if (question && rules.topics && !row.hangup && !row.newConversation) {
+      // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
+      let ok = false;
+      try { ok = await onTopic({ key, cfg, topics: rules.topics, question, answer: r.text, fetchImpl: c.fetchImpl }); }
+      catch (e) { console.error('[ivr-ai] topic guard', e?.message || e); row.answer = 'לא הצלחתי לבדוק את השאלה כרגע. נסו שוב'; row.play = null; row.record = false; }
+      if (!ok && row.answer === r.text) { row.answer = offTopicText(rules.topics); row.play = null; row.record = false; row.offTopic = true; }
+    }
   } catch (e) {
     console.error('[ivr-ai] answer', e?.message || e);
     row = { status: 'error', question: record ? '(הקלטה)' : value, answer: '', error: String(e?.message || e).slice(0, 500), tokens: 0 };
