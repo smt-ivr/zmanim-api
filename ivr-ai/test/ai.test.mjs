@@ -1074,3 +1074,37 @@ test('topics limit: a separate guard replaces an answer outside the topics; no g
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 't4', q1: 'x' }, f);
   assert.ok(!bodies.some((b) => /שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')));
 });
+
+test('admin: clients with several systems, system rules, and drafts published or discarded from the page', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const token = await loginToken(env);
+  const y = fakeYemot();
+  await putSetting(env, 'yemot_token', 'own:pw');
+  const req = (method, path, body) => handleAdmin(new Request('https://x/api/' + path, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }), env, path, { fetchImpl: y.fetchImpl }).then(async (r) => ({ status: r.status, data: r.headers.get('Content-Type')?.includes('json') ? await r.json() : null }));
+  const s1 = (await req('POST', 'systems', { name: 'א', token: 'aaaa:pw1', rules: { allow: ['/', '3'], deny: ['/M1000'], overwrite: 'ask' } })).data.id;
+  const s2 = (await req('POST', 'systems', { name: 'ב', token: 'bbbb:pw1' })).data.id;
+  const systems = (await req('GET', 'systems')).data;
+  assert.deepEqual(JSON.parse(systems.find((x) => x.id === s1).rules), { allow: ['/', '3'], deny: ['/M1000'], overwrite: 'ask', systemMessages: true });
+  assert.equal((await req('POST', 'clients', { name: 'משה', system_ids: [s1, s2], emails: 'moshe@example.com', phones: '0501112222' })).status, 201);
+  assert.equal((await req('POST', 'clients', { name: 'אחר', system_ids: [s1], phones: '050-111-2222' })).status, 400); // a phone of one client only
+  assert.equal((await req('POST', 'clients', { name: 'בלי מערכת', system_ids: [] })).status, 400);
+  const clients = (await req('GET', 'clients')).data;
+  assert.deepEqual(clients[0].systems, ['א', 'ב']);
+  // a draft by phone, then from the page: blocked by asking for overwrite confirmation, then published
+  const { systemsFor } = await import('../src/files.js');
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0501112222', systems: await systemsFor(env, { phone: '0501112222' }), fetchImpl: y.fetchImpl });
+  const job = await fns.run('audio_job', { source: 'ext:3/007', folder: '3', name: '007', system: 'א' });
+  const id = job.drafts[0].draft;
+  assert.equal((await req('GET', 'drafts')).data[0].client, 'משה');
+  const first = (await req('POST', `drafts/${id}/publish`, {})).data;
+  assert.equal(first.problems[0].needs_confirmation, true);
+  assert.equal((await req('POST', `drafts/${id}/publish`, { overwrite: true })).data.published[0].uploaded, '/3/007');
+  // another draft, discarded
+  const job2 = await fns.run('audio_job', { source: 'ext:3/007', folder: '3', system: 'א' });
+  assert.deepEqual((await req('DELETE', `drafts/${job2.drafts[0].draft}`)).data.discarded, [job2.drafts[0].draft]);
+  // editing a system without e-mails/phones keeps them
+  await env.DB.prepare(`UPDATE ai_systems SET emails = 'old@example.com' WHERE id = ?`).bind(s2).run();
+  await req('PUT', `systems/${s2}`, { name: 'ב', token: 'bbbb:pw1', rules: {} });
+  assert.equal((await env.DB.prepare(`SELECT emails FROM ai_systems WHERE id = ?`).bind(s2).first()).emails, 'old@example.com');
+});

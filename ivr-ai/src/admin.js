@@ -7,6 +7,8 @@ import {
 import { AiError, ask, listModels, pickVoice, speak, systemText, VOICE_INFO } from './gemini.js';
 import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotError } from './yemot.js';
 import { closeBrowser } from './browser.js';
+import { cleanRules, discardDrafts, draftAudio, publishDrafts } from './drafts.js';
+import { clientSystemIds, migrateClients } from './files.js';
 import { forgetJar } from './web.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 
@@ -55,21 +57,52 @@ export async function saveGroup(env, id, b) {
 }
 
 /** Creates or updates a connected system; the token is checked with Yemot first. */
+/** E-mails and phones from the page's text fields, checked. */
+function contacts(b) {
+  const emails = String(b.emails ?? '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
+  for (const e of emails) if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(e)) throw new HttpError(400, `כתובת מייל לא תקינה: ${e}`);
+  const phones = String(b.phones ?? '').split(/[\s,;]+/).filter(Boolean).map((p) => { const n = normalizePhone(p); if (!n) throw new HttpError(400, `מספר טלפון לא תקין: ${p}`); return n; });
+  return { emails: emails.join(', '), phones: phones.join(', ') };
+}
+
+/** Creates or updates a client: a name, its systems, and its e-mails and phones (each belongs to one client). */
+async function saveClient(env, id, b) {
+  const name = String(b.name ?? '').trim().slice(0, 60);
+  if (!name) throw new HttpError(400, 'חסר שם ללקוח');
+  const ids = (Array.isArray(b.system_ids) ? b.system_ids : []).map(Number).filter(Boolean);
+  if (!ids.length) throw new HttpError(400, 'בחרו לפחות מערכת אחת');
+  for (const sid of ids) if (!(await first(env, `SELECT 1 AS x FROM ai_systems WHERE id = ?`, sid))) throw new HttpError(400, 'מערכת לא נמצאה');
+  const { emails, phones } = contacts(b);
+  const mine = new Set([...emails.split(', '), ...phones.split(', ')].filter(Boolean));
+  for (const c of await all(env, `SELECT id, name, emails, phones FROM ai_clients WHERE id != ?`, id || 0)) {
+    const taken = [...String(c.emails).split(/,\s*/), ...String(c.phones).split(/,\s*/)].find((x) => x && mine.has(x));
+    if (taken) throw new HttpError(400, `${taken} כבר משויך ללקוח ${c.name}`);
+  }
+  const t = nowSec();
+  if (id) {
+    await run(env, `UPDATE ai_clients SET name = ?, system_id = ?, system_ids = ?, emails = ?, phones = ?, updated_at = ? WHERE id = ?`, name, ids[0], ids.join(', '), emails, phones, t, id);
+    return { id };
+  }
+  const res = await run(env, `INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, name, ids[0], ids.join(', '), emails, phones, t, t);
+  return { id: res.meta.last_row_id };
+}
+
 async function saveSystem(env, id, b, fetchImpl) {
   const name = String(b.name ?? '').trim().slice(0, 60);
   const token = String(b.token ?? '').trim();
   if (!name) throw new HttpError(400, 'חסר שם למערכת');
   if (!/^[\x21-\x7e]{6,300}$/.test(token)) throw new HttpError(400, 'הטוקן לא תקין');
   try { await checkYemot(token, fetchImpl); } catch (e) { if (e instanceof YemotError) throw new HttpError(400, e.message); throw e; }
-  const emails = String(b.emails ?? '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
-  for (const e of emails) if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(e)) throw new HttpError(400, `כתובת מייל לא תקינה: ${e}`);
-  const phones = String(b.phones ?? '').split(/[\s,;]+/).filter(Boolean).map((p) => { const n = normalizePhone(p); if (!n) throw new HttpError(400, `מספר טלפון לא תקין: ${p}`); return n; });
+  const old = id ? await first(env, `SELECT emails, phones FROM ai_systems WHERE id = ?`, id) : null;
+  // the first way of linking (now: clients): kept as it was when the page does not send it
+  const { emails, phones } = b.emails == null && b.phones == null ? { emails: old?.emails || '', phones: old?.phones || '' } : contacts(b);
+  const rules = JSON.stringify(cleanRules(b.rules || {}));
   const t = nowSec();
   if (id) {
-    await run(env, `UPDATE ai_systems SET name = ?, token = ?, emails = ?, phones = ?, updated_at = ? WHERE id = ?`, name, token, emails.join(', '), phones.join(', '), t, id);
+    await run(env, `UPDATE ai_systems SET name = ?, token = ?, emails = ?, phones = ?, rules = ?, updated_at = ? WHERE id = ?`, name, token, emails, phones, rules, t, id);
     return { id };
   }
-  const res = await run(env, `INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, name, token, emails.join(', '), phones.join(', '), t, t);
+  const res = await run(env, `INSERT INTO ai_systems (name, token, emails, phones, rules, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, name, token, emails, phones, rules, t, t);
   return { id: res.meta.last_row_id };
 }
 
@@ -359,6 +392,25 @@ const ROUTES = [
   ['POST', /^systems$/, async (env, req, url, m, ctx) => json(await saveSystem(env, null, await body(req), ctx.fetchImpl), 201)],
   ['PUT', /^systems\/(\d+)$/, async (env, req, url, m, ctx) => json(await saveSystem(env, +m[1], await body(req), ctx.fetchImpl))],
   ['DELETE', /^systems\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_systems WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  // ---- clients (people assigned to systems) and drafts waiting to be published
+  ['GET', /^clients$/, async (env) => {
+    await migrateClients(env);
+    const systems = new Map((await all(env, `SELECT id, name FROM ai_systems`)).map((s) => [s.id, s.name]));
+    return json((await all(env, `SELECT * FROM ai_clients ORDER BY name`)).map((c) => ({ ...c, system_ids: clientSystemIds(c), systems: clientSystemIds(c).map((id) => systems.get(id)).filter(Boolean) })));
+  }],
+  ['POST', /^clients$/, async (env, req) => json(await saveClient(env, null, await body(req)), 201)],
+  ['PUT', /^clients\/(\d+)$/, async (env, req, url, m) => json(await saveClient(env, +m[1], await body(req)))],
+  ['DELETE', /^clients\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_clients WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  ['GET', /^drafts$/, async (env) => json(await all(env, `SELECT d.*, s.name AS system, c.name AS client FROM ai_drafts d LEFT JOIN ai_systems s ON s.id = d.system_id LEFT JOIN ai_clients c ON c.id = d.client_id ORDER BY d.id DESC LIMIT 100`))],
+  ['GET', /^drafts\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {
+    try { return new Response(await draftAudio(env, +m[1], ctx.fetchImpl), { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'private, max-age=600' } }); }
+    catch (e) { if (e instanceof YemotError) throw new HttpError(404, 'הטיוטה לא נמצאה'); throw e; }
+  }],
+  ['POST', /^drafts\/(\d+)\/publish$/, async (env, req, url, m, ctx) => {
+    const b = await body(req);
+    return json(await publishDrafts(env, { admin: true, systems: [], via: 'admin', who: 'admin', fetchImpl: ctx.fetchImpl }, [+m[1]], { overwrite: b.overwrite === true }));
+  }],
+  ['DELETE', /^drafts\/(\d+)$/, async (env, req, url, m, ctx) => json(await discardDrafts(env, { admin: true, systems: [], via: 'admin', who: 'admin', fetchImpl: ctx.fetchImpl }, [+m[1]]))],
   ['GET', /^jobs$/, async (env) => json(await all(env, `SELECT j.*, s.name AS system FROM ai_jobs j LEFT JOIN ai_systems s ON s.id = j.system_id ORDER BY j.id DESC LIMIT 100`))],
   ['GET', /^voices$/, async () => json(VOICE_INFO.map(([name, gender, sound]) => ({ name, gender, sound })))],
   ['GET', /^media$/, async (env) => json(await all(env, `SELECT m.*, p.name FROM ai_media m LEFT JOIN ai_phones p ON p.phone = m.phone ORDER BY m.id DESC LIMIT 100`))],
