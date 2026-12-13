@@ -715,6 +715,7 @@ function fakeYemot() {
   files.set('/3/000.wav', tone(1, 1));
   files.set('/3/007.wav', tone(1, 1));
   const calls = [];
+  const types = { '': 'menu' }; // the main extension is a menu; others play files
   const fetchImpl = async (url, opts = {}) => {
     const u = new URL(url);
     const action = u.pathname.split('/').pop();
@@ -734,12 +735,18 @@ function fakeYemot() {
     }
     if (action === 'FileAction') { files.delete(u.searchParams.get('what').replace(/^ivr2:/, '')); return new Response('{"responseStatus":"OK"}'); }
     if (action === 'GetIVR2Dir') {
-      const dir = '/' + u.searchParams.get('path').replace(/^\/+|\/+$/g, '') + '/';
-      return new Response(JSON.stringify({ responseStatus: 'OK', files: [...files.keys()].filter((k) => k.startsWith(dir) && !k.slice(dir.length).includes('/')).map((k) => ({ name: k.slice(dir.length) })) }));
+      const rel = u.searchParams.get('path').replace(/^\/+|\/+$/g, '');
+      const dir = rel ? `/${rel}/` : '/';
+      const here = [...files.keys()].filter((k) => k.startsWith(dir) && !k.slice(dir.length).includes('/')).map((k) => ({ name: k.slice(dir.length) }));
+      return new Response(JSON.stringify({
+        responseStatus: 'OK', extIni: { type: types[rel] ?? 'playfile' },
+        files: here.filter((f) => !/^M\d{4}\./.test(f.name)), messages: here.filter((f) => /^M\d{4}\./.test(f.name)),
+        msgDescriptions: { M0000: 'הודעת פתיח', M1000: 'הודעה לפני תפריט' },
+      }));
     }
     return null;
   };
-  return { files, calls, fetchImpl };
+  return { files, calls, types, fetchImpl };
 }
 
 test('audio jobs: an e-mail from a linked address uploads, trims, splits and adds music; others are ignored', async () => {
@@ -750,6 +757,7 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   const save = (body) => handleAdmin(new Request('https://x/api/systems', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, 'systems', { fetchImpl: y.fetchImpl });
   assert.equal((await save({ name: 'המערכת', token: '0770000000:pw', emails: 'Me@Example.com', phones: '050-777-1111' })).status, 201);
   assert.equal((await save({ name: 'x', token: '0770000000:pw', emails: 'not-an-email' })).status, 400);
+  await putSetting(env, 'yemot_token', '0770000000:pw'); // the AI line's own system keeps the drafts
   const { handleEmail } = await import('../src/email.js');
   const steps = [
     { functionCall: { name: 'audio_job', args: { source: 'attachment:1', folder: '3', start: 2, end: 14, split_every: 5, music: { source: 'ext:9/000', volume: 10 } } } },
@@ -761,15 +769,16 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
     const b = JSON.parse(opts.body);
     const last = b.contents.at(-1).parts[0];
     if (last.functionResponse) results.push(last.functionResponse.response.result);
-    else assert.match(last.text, /attachment:1 = shiur\.mp3/);
+    else if (!/מאשר/.test(last.text)) assert.match(last.text, /attachment:1 = shiur\.mp3/); // the first mail (the confirmation has no file)
     return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [steps.shift()] } }] }));
   };
   const replies = [];
   const r = await handleEmail(env, { from: 'me@example.com', subject: 'שיעור', text: 'תעלה לשלוחה 3, מ-2 עד 14 שניות, בחלקים של 5, עם מוזיקה מ-9/000', attachments: [{ filename: 'shiur.mp3', mimeType: 'audio/mpeg', content: new Uint8Array([73, 68, 51, 1]).buffer }] },
     { reply: async (m) => replies.push(m), fetchImpl: f });
   assert.equal(r.status, 'done');
-  assert.deepEqual(results[0].uploaded, ['/3/008', '/3/009', '/3/010']); // after 007, the last number there
-  assert.ok(y.files.has('/3/008.wav') && y.files.has('/3/010.wav'));
+  assert.deepEqual(results[0].drafts.map((d) => d.target), ['/3/008', '/3/009', '/3/010']); // after 007, the last number there
+  assert.ok(!y.files.has('/3/008.wav')); // not in the client's extension yet: drafts
+  assert.ok(y.files.has('/aiq/dr_1.wav') && y.files.has('/aiq/dr_3.wav'));
   assert.ok(![...y.files.keys()].some((k) => k.includes('tmp_'))); // the converted temporary file was deleted
   assert.equal(replies.length, 1);
   assert.equal(replies[0].to, 'me@example.com');
@@ -777,18 +786,28 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   assert.match(replies[0].html, /שיחה עם AI/); // the AI line's own design
   assert.doesNotMatch(replies[0].html, /זמני|תפילות/);
   assert.match(replies[0].html, /הקובץ חולק לשלושה חלקים/);
+  assert.deepEqual(replies[0].attachments.map((a) => a.filename), ['draft-1.wav', 'draft-2.wav', 'draft-3.wav']); // to listen before
   const jobs = (await admin(env, 'GET', 'jobs', null, token)).data;
-  assert.equal(jobs[0].status, 'ok');
+  assert.equal(jobs[0].status, 'draft');
+  // the reply that confirms: the drafts go to the extension
+  steps.push({ functionCall: { name: 'publish_draft', args: { ids: [1, 2, 3] } } }, { text: 'הועלה.' });
+  await handleEmail(env, { from: 'me@example.com', subject: 'Re: שיעור', text: 'מאשר, תעלה', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: async (url, opts) => {
+    if (String(url).includes('generativelanguage')) { const b = JSON.parse(opts.body); if (!b.contents.at(-1).parts[0].functionResponse) assert.match(b.contents.at(-1).parts[0].text, /טיוטה 3 ל-המערכת \/3\/010/); }
+    return f(url, opts);
+  } });
+  assert.deepEqual(results.at(-1).published.map((x) => x.uploaded), ['/3/008', '/3/009', '/3/010']);
+  assert.ok(y.files.has('/3/008.wav') && !y.files.has('/aiq/dr_1.wav'));
   // an address that is not linked: nothing happens, no reply
   const r2 = await handleEmail(env, { from: 'stranger@example.com', subject: 'x', text: 'x', attachments: [] }, { reply: async () => replies.push('no'), fetchImpl: f });
   assert.equal(r2.status, 'ignored');
-  assert.equal(replies.length, 1);
+  assert.equal(replies.length, 2);
 });
 
 test('audio jobs by phone: a linked phone gets the file tools for its system; others do not', async () => {
   globalThis.__wav = await import('../src/wav.js');
   const { env } = await setup();
   const y = fakeYemot();
+  await putSetting(env, 'yemot_token', '0770000000:pw');
   await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '0507771111', 1, 1)`).run();
   const { systemFor } = await import('../src/files.js');
   const system = await systemFor(env, { phone: '0507771111' });
@@ -800,7 +819,10 @@ test('audio jobs by phone: a linked phone gets the file tools for its system; ot
   const listed = await linked.run('list_folder', { folder: '3' });
   assert.deepEqual(listed.files.map((x) => x.name), ['000.wav', '007.wav']);
   const done = await linked.run('audio_job', { source: 'ext:3/007', folder: '4', name: '001' });
-  assert.deepEqual(done.uploaded, ['/4/001']);
+  assert.deepEqual(done.drafts.map((d) => d.target), ['/4/001']);
+  await linked.run('play_file', { type: 'draft', id: done.drafts[0].draft });
+  assert.equal(linked.state.play, `/aiq/dr_${done.drafts[0].draft}`);
+  assert.deepEqual((await linked.run('publish_draft', { ids: [done.drafts[0].draft] })).published.map((x) => x.uploaded), ['/4/001']);
   const other = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0500000000', system: null });
   assert.ok(!other.declarations.some((d) => d.name === 'audio_job'));
 });
@@ -835,9 +857,14 @@ test('record now: the caller records to # , the take is kept, then uploaded and 
   const r3 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'תשמיע לי' }, f);
   assert.match(asked.at(-2).systemInstruction.parts[0].text, new RegExp(`take:${take.id} \\(בשיחה הזו\\)`));
   assert.match(r3, /^read=t-הנה מה שהקלטת\.f-\/aiq\/rec1_2\./);
-  steps.push({ functionCall: { name: 'audio_job', args: { source: `take:${take.id}`, folder: '4', start: 1 } } }, { text: 'הועלה לשלוחה 4 כקובץ 000.' });
+  steps.push({ functionCall: { name: 'audio_job', args: { source: `take:${take.id}`, folder: '4', start: 1 } } }, { text: 'הטיוטה מוכנה לשלוחה 4 כקובץ 000. להעלות?' });
   const r4 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x', q4: 'תעלה לשלוחה 4 בלי השנייה הראשונה' }, f);
-  assert.match(r4, /^read=t-הועלה לשלוחה 4/);
+  assert.match(r4, /^read=t-הטיוטה מוכנה/);
+  assert.ok(!y.files.has('/4/000.wav'));
+  const draft = await env.DB.prepare(`SELECT id FROM ai_drafts ORDER BY id DESC`).first();
+  steps.push({ functionCall: { name: 'publish_draft', args: { ids: [draft.id] } } }, { text: 'הועלה.' });
+  await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x', q4: 'x', q5: 'כן תעלה' }, f);
+  assert.match(asked.at(-2).systemInstruction.parts[0].text, new RegExp(`טיוטה ${draft.id} ל-בית /4/000`)); // the AI knew the waiting draft
   const up = globalThis.__wav.parseWav(y.files.get('/4/000.wav'));
   assert.equal(up.samples.length, 8000 * 5);
   // another phone cannot use this take
@@ -904,17 +931,17 @@ test('effects: echo and reverb on a range; background music: no sung song unless
   globalThis.__b64 = (await import('../src/yemot.js')).base64;
   const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', system, fetchImpl: f });
   await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:1' } }), /כולל שירה/);
-  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:2' } })).uploaded, ['/5/000']);
-  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:1', allow_singing: true } })).uploaded, ['/5/001']);
+  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:2' } })).drafts.map((d) => d.target), ['/5/000']);
+  assert.deepEqual((await fns.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'music:1', allow_singing: true } })).drafts.map((d) => d.target), ['/5/000']);
   const g = await fns.run('audio_job', { source: 'ext:3/007', folder: '5', effects: [{ type: 'echo' }], music: { source: 'generate:soft piano' } });
-  assert.deepEqual(g.uploaded, ['/5/002']); // without a request context it runs at once
+  assert.deepEqual(g.drafts.map((d) => d.target), ['/5/000']); // without a request context it runs at once
   assert.match(lyria[0], /Instrumental only, no vocals/);
   // in a call it runs after the reply
   const waits = [];
   const inCall = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0507771111', system, ctx: { waitUntil: (p) => waits.push(p) }, fetchImpl: f });
   assert.equal((await inCall.run('audio_job', { source: 'ext:3/007', folder: '5', music: { source: 'generate:calm' } })).started, true);
   await Promise.all(waits);
-  assert.equal((await inCall.run('job_status', {})).jobs[0].status, 'הסתיים');
+  assert.match((await inCall.run('job_status', {})).jobs[0].status, /טיוטה מוכנה/);
 });
 
 test('e-mail uploads: a plain upload goes as is (Yemot converts it); a conversion still in progress is waited for; an empty result is not uploaded', async () => {
@@ -924,13 +951,14 @@ test('e-mail uploads: a plain upload goes as is (Yemot converts it); a conversio
   const y = fakeYemot();
   const { fileTools } = await import('../src/tools.js');
   const system = { id: 1, name: 'x', token: '0770000000:pw' };
+  await putSetting(env, 'yemot_token', '0770000000:pw');
   const mp3 = new Uint8Array([73, 68, 51, 4, 0, 0, 1, 2, 3]);
-  // plain: the original bytes are uploaded to the extension, nothing converted here
+  // plain: the original bytes become the draft (Yemot converts them), nothing converted here
   let sentFile = null;
   const f = async (url, opts = {}) => { if (String(url).includes('UploadFile')) sentFile = opts.body.get('file'); return y.fetchImpl(url, opts); };
   const t1 = fileTools(env, { system, via: 'email', who: 'me@example.com', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: f });
   const r1 = await t1.run('audio_job', { source: 'attachment:1', folder: '6' });
-  assert.deepEqual(r1.uploaded, ['/6/000']);
+  assert.deepEqual(r1.drafts.map((d) => d.target), ['/6/000']);
   assert.equal(sentFile.name, 'audio.mp3');
   assert.equal(new Uint8Array(await sentFile.arrayBuffer()).length, mp3.length);
   // with an edit: Yemot converts it, the first download is still empty (converting), then the file is there
@@ -942,7 +970,7 @@ test('e-mail uploads: a plain upload goes as is (Yemot converts it); a conversio
   const t2 = fileTools(env, { system, via: 'email', who: 'me@example.com', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: slow });
   const { runJob } = await import('../src/files.js');
   const r2 = await runJob(env, { system, via: 'email', who: 'x', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: slow, waitMs: 1 }, { source: 'attachment:1', folder: '6', start: 1, end: 3 });
-  assert.equal(parseWav(y.files.get(r2.uploaded[0] + '.wav')).samples.length, 2 * 8000);
+  assert.equal(parseWav(y.files.get(`/aiq/dr_${r2.drafts[0].draft}.wav`)).samples.length, 2 * 8000);
   assert.ok(downloads >= 2);
   // a WAV whose length field is 0 is read to its end
   const w = encodeWav(new Int16Array(8000).fill(100), 8000); new DataView(w.buffer).setUint32(40, 0, true);
@@ -965,4 +993,51 @@ test('the admin instructions are repeated last, as top priority (a restriction i
   const last = sys.lastIndexOf('דבר רק על ימות המשיח');
   assert.ok(last > sys.indexOf('יש לך כלים:'), 'the instruction comes again after the tools');
   assert.match(sys, /לעולם אל תאמר שביצעת פעולה/);
+});
+
+test('publishing: the rules of a system, overwriting only when confirmed, the extension type, and a client with several systems', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const y = fakeYemot();
+  const { encodeWav } = globalThis.__wav;
+  await putSetting(env, 'yemot_token', 'own:pw');
+  y.files.set('/M0000.wav', encodeWav(new Int16Array(8000), 8000)); // the opening is there
+  const rules = { allow: ['/', '3', '4/*'], deny: ['/M1000', '3/9*'], overwrite: 'ask', systemMessages: true };
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, rules, created_at, updated_at) VALUES ('ראשית', 'a:pw', '', '', ?, 1, 1), ('שנייה', 'b:pw', '', '', '{}', 1, 1)`).bind(JSON.stringify(rules)).run();
+  await env.DB.prepare(`INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, created_at, updated_at) VALUES ('לקוח', 1, '1, 2', '', '0508080808', 1, 1)`).run();
+  const { systemsFor } = await import('../src/files.js');
+  const systems = await systemsFor(env, { phone: '0508080808' });
+  assert.deepEqual(systems.map((s) => s.name), ['ראשית', 'שנייה']);
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0508080808', systems, callId: 'p1', fetchImpl: y.fetchImpl });
+  assert.match(fns.note, /כמה מערכות: ראשית, שנייה/);
+  // several systems and none named: ask which
+  await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '3' }), /שאל באיזו מערכת/);
+  // the rules: blocked file, an extension that is not allowed
+  await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '/', name: 'M1000', system: 'ראשית' }), /חסום/);
+  await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '5', system: 'ראשית' }), /לא ברשימת השלוחות המותרות/);
+  await assert.rejects(() => fns.run('audio_job', { source: 'ext:3/007', folder: '3', name: '950', system: 'ראשית' }), /חסום/);
+  // the opening (M0000) is there: the draft says it would overwrite it, with what it is
+  const op = await fns.run('audio_job', { source: 'ext:3/007', folder: '/', name: 'M0000', system: 'ראשית' });
+  assert.equal(op.drafts[0].overwrites, true);
+  assert.equal(op.drafts[0].existing.description, 'הודעת פתיח');
+  assert.equal(op.drafts[0].warning, undefined); // a system message fits a menu
+  const ask1 = await fns.run('publish_draft', { ids: [op.drafts[0].draft] });
+  assert.equal(ask1.published.length, 0);
+  assert.equal(ask1.problems[0].needs_confirmation, true);
+  assert.match(ask1.problems[0].problem, /יידרס קובץ קיים \(M0000\.wav.*הודעת פתיח/);
+  assert.equal((await fns.run('publish_draft', { ids: [op.drafts[0].draft], overwrite: true })).published[0].uploaded, '/M0000');
+  // a numbered file in a menu: a warning
+  const menu = await fns.run('audio_job', { source: 'ext:3/007', folder: '/', name: '005', system: 'ראשית' });
+  assert.match(menu.drafts[0].warning, /מסוג "תפריט"/);
+  const check = await fns.run('check_target', { folder: '3', name: '007', system: 'ראשית' });
+  assert.equal(check.exists, true);
+  assert.equal(check.extension_type, 'השמעת קבצים');
+  // never overwrite: refused even when asked
+  await env.DB.prepare(`UPDATE ai_systems SET rules = ? WHERE id = 1`).bind(JSON.stringify({ ...rules, overwrite: 'never' })).run();
+  const again = await fns.run('audio_job', { source: 'ext:3/007', folder: '3', name: '007', system: 'ראשית' });
+  const never = await callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0508080808', systems: await systemsFor(env, { phone: '0508080808' }), fetchImpl: y.fetchImpl }).run('publish_draft', { ids: [again.drafts[0].draft], overwrite: true });
+  assert.match(never.problems[0].problem, /אסור לדרוס/);
+  // someone else's draft is not theirs
+  const stranger = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0501110000', systems: [systems[1]], fetchImpl: y.fetchImpl });
+  await assert.rejects(() => stranger.run('publish_draft', { ids: [again.drafts[0].draft] }), /לא נמצאה/);
 });

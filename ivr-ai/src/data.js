@@ -69,6 +69,32 @@ export const SCHEMA = [
     at INTEGER NOT NULL
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ai_takes_q ON ai_takes (call_id, q_name)`,
+  // Clients: people (their e-mails and phones) assigned to a connected system.
+  `CREATE TABLE IF NOT EXISTS ai_clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    system_id INTEGER NOT NULL,
+    emails TEXT NOT NULL DEFAULT '',
+    phones TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // Drafts: an audio job's result, kept in the AI line's own system until it is published (or discarded).
+  `CREATE TABLE IF NOT EXISTS ai_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    system_id INTEGER NOT NULL,
+    client_id INTEGER,
+    via TEXT NOT NULL,
+    who TEXT NOT NULL,
+    target_folder TEXT NOT NULL,              -- '' = the main extension
+    target_file TEXT NOT NULL,                -- 005, M0000 …
+    params TEXT NOT NULL DEFAULT '',
+    seconds INTEGER,
+    status TEXT NOT NULL,                     -- draft | published | discarded
+    published_path TEXT,
+    at INTEGER NOT NULL,
+    done_at INTEGER
+  )`,
   // Audio jobs (by e-mail or by phone): what was asked and what came of it.
   `CREATE TABLE IF NOT EXISTS ai_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }

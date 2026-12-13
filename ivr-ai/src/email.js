@@ -4,7 +4,9 @@
 import { geminiKey, getConfig } from './data.js';
 import { ask, nowText } from './gemini.js';
 import { fileTools, FILE_NOTE } from './tools.js';
-import { systemFor } from './files.js';
+import { systemsFor } from './files.js';
+import { draftAudio, pendingDrafts } from './drafts.js';
+import { base64 } from './yemot.js';
 
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -29,8 +31,9 @@ const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|amr|wma|flac|3gp|mp4)$/i;
  */
 export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch } = {}) {
   const from = String(parsed.from || '').trim().toLowerCase();
-  const system = await systemFor(env, { email: from });
-  if (!system) return { status: 'ignored', detail: 'השולח לא מקושר לאף מערכת' };
+  const systems = await systemsFor(env, { email: from });
+  if (!systems.length) return { status: 'ignored', detail: 'השולח לא משויך לאף לקוח' };
+  const system = systems[0];
   const attachments = (parsed.attachments || [])
     .filter((a) => a.content && (AUDIO.test(a.mimeType || '') || AUDIO_EXT.test(a.filename || '')))
     .map((a) => ({ filename: a.filename || 'audio', mime: a.mimeType || '', bytes: new Uint8Array(a.content) }));
@@ -41,13 +44,15 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
     attachments.length
       ? `קבצים מצורפים:\n${attachments.map((a, i) => `attachment:${i + 1} = ${a.filename} (${Math.round(a.bytes.length / 1024)}KB)`).join('\n')}`
       : 'אין קבצי שמע מצורפים.',
-  ].join('\n\n');
-  const tools = fileTools(env, { system, admin: false, phone: null, via: 'email', who: from, attachments, fetchImpl });
+    await (async () => { const d = await pendingDrafts(env, from); return d.length ? `טיוטות שלו שמחכות לאישור (עוד לא הועלו): ${d.map((x) => `טיוטה ${x.id} ל-${x.system} /${x.target_folder ? `${x.target_folder}/` : ''}${x.target_file}`).join(', ')}` : ''; })(),
+  ].filter(Boolean).join('\n\n');
+  const createdDrafts = [];
+  const tools = fileTools(env, { systems, admin: false, phone: null, via: 'email', who: from, attachments, createdDrafts, fetchImpl });
   let answer;
   try {
     const r = await ask({
       key: await geminiKey(env), cfg: { ...cfg, maxChars: 3000, timeoutSec: 60, backupModel: '' }, question: request, fetchImpl,
-      instructions: `${nowText()}\nזו בקשה שהגיעה במייל ממשתמש של המערכת "${system.name}". בצע אותה בכלים, ואז כתוב תשובה קצרה למייל: מה בוצע (לאיזו שלוחה ובאיזה שם הועלה כל קובץ), או מה לא הצליח ולמה. אם חסר פרט (למשל לאיזו שלוחה), אל תנחש: כתוב מה חסר.\n\n${FILE_NOTE}`,
+      instructions: `${nowText()}\nזו בקשה שהגיעה במייל מהלקוח "${system.client?.name || ''}". המערכות שלו: ${systems.map((x) => x.name).join(', ')}. בצע אותה בכלים, ואז כתוב תשובה קצרה למייל. טיוטה שנוצרה מצורפת למייל לשמיעה: כתוב לאן היא אמורה לעלות, אם היא תדרוס קובץ קיים, ושכדי להעלות צריך להשיב למייל באישור (ולדריסה, אישור מפורש לדריסה). אם המשתמש כבר אישר טיוטה במייל הזה, העלה אותה. אם חסר פרט (באיזו מערכת, לאיזו שלוחה), אל תנחש: כתוב מה חסר.\n\n${FILE_NOTE}`,
       functions: tools,
     });
     answer = r.text;
@@ -57,7 +62,10 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   if (reply) {
     const subject = `Re: ${parsed.subject || 'הבקשה שלך'}`;
     const headers = parsed.messageId ? { 'In-Reply-To': parsed.messageId, References: parsed.messageId } : undefined;
-    await reply({ to: from, subject, html: replyHtml(answer, system.name), text: `${answer}\n\n--\nשיחה עם AI · ${system.name}`, headers })
+    // the drafts made now, attached for listening before they are published
+    const files = [];
+    for (const id of createdDrafts.slice(0, 10)) { try { files.push({ filename: `draft-${id}.wav`, content: base64(await draftAudio(env, id, fetchImpl)) }); } catch { /* not ready */ } }
+    await reply({ to: from, subject, html: replyHtml(answer, system.client?.name || system.name), text: `${answer}\n\n--\nשיחה עם AI`, headers, ...(files.length ? { attachments: files } : {}) })
       .catch((e) => console.error('[ivr-ai] mail reply', e?.message || e));
   }
   return { status: 'done', detail: answer.slice(0, 200) };

@@ -8,6 +8,7 @@ import { base64, download, remove, upload, yemotToken } from './yemot.js';
 import { findPhrase, makeMusic } from './gemini.js';
 import { geminiKey, getConfig } from './data.js';
 import { echo, encodeWav, mixMusic, parseWav, reverb, seconds, split, trim } from './wav.js';
+import { blockedBy, makeDraft, rulesOfSystem } from './drafts.js';
 
 const API = 'https://www.call2all.co.il/ym/api/';
 
@@ -15,19 +16,41 @@ const API = 'https://www.call2all.co.il/ym/api/';
 export const listSystems = (env) => all(env, `SELECT * FROM ai_systems ORDER BY name`);
 const listOf = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
 
-/** The system linked to an e-mail address or a phone (null when none). */
-export async function systemFor(env, { email, phone }) {
+/** The first time: the e-mails and phones set on systems become a client of each system. */
+export async function migrateClients(env) {
+  if ((await first(env, `SELECT COUNT(*) AS n FROM ai_clients`)).n) return;
   for (const s of await listSystems(env)) {
-    if (email && listOf(s.emails).includes(String(email).toLowerCase())) return s;
-    if (phone && listOf(s.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone))) return s;
+    if (!s.emails && !s.phones) continue;
+    await run(env, `INSERT INTO ai_clients (name, system_id, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, s.name, s.id, s.emails || '', s.phones || '', nowSec(), nowSec());
   }
-  return null;
 }
+
+/** A client's systems: system_ids ("1, 3"), else its first system. */
+export const clientSystemIds = (c) => [...new Set(String(c.system_ids || c.system_id || '').split(/[\s,]+/).map(Number).filter(Boolean))];
+
+/** The systems of the client an e-mail address or a phone belongs to ([] when none); each has .client. */
+export async function systemsFor(env, { email, phone }) {
+  await migrateClients(env);
+  for (const c of await all(env, `SELECT * FROM ai_clients ORDER BY id`)) {
+    const hit = (email && listOf(c.emails).includes(String(email).toLowerCase())) || (phone && listOf(c.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone)));
+    if (!hit) continue;
+    const out = [];
+    for (const id of clientSystemIds(c)) {
+      const s = await first(env, `SELECT * FROM ai_systems WHERE id = ?`, id);
+      if (s) out.push({ ...s, client: { id: c.id, name: c.name } });
+    }
+    return out;
+  }
+  return [];
+}
+
+/** The first of them (or null). */
+export const systemFor = async (env, who) => (await systemsFor(env, who))[0] || null;
 
 // ------------------------------------------------------------------ Yemot folders
 /** "3", "/1/2/", "ext 1/2" -> "1/2" (letters, digits, - and _). */
 export function cleanFolder(raw) {
-  const f = String(raw ?? '').trim().replace(/^ivr2:/, '').replace(/^\/+|\/+$/g, '');
+  const f = String(raw ?? '').trim().replace(/^ivr2:/, '').replace(/^(ראשית|השלוחה הראשית|main|root)$/i, '').replace(/^\/+|\/+$/g, '');
   if (f === '') return '';
   if (!/^[\w\-/]{1,100}$/.test(f) || f.includes('..') || f.includes('//')) throw new Error(`שלוחה לא תקינה: ${raw}`);
   return f;
@@ -127,20 +150,27 @@ async function source(env, ctx, ref, { background = false } = {}) {
  */
 export async function runJob(env, ctx, params) {
   const t0 = Date.now();
+  if (params.folder == null || String(params.folder).trim() === '') throw new Error('לא נאמר לאיזו שלוחה להעלות (לשלוחה הראשית: /)');
   const folder = cleanFolder(params.folder);
-  if (!folder) throw new Error('לא נאמר לאיזו שלוחה להעלות');
+  const rules = rulesOfSystem(ctx.system);
+  const name = String(params.name ?? '').trim().replace(/\.\w+$/, '');
+  if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
+  if (name) { const why = blockedBy(rules, folder, name); if (why) throw new Error(why); }
+  else { const why = blockedBy(rules, folder, '000'); if (why && !/הודעות מערכת/.test(why)) throw new Error(why); }
+  const done = async (drafts) => {
+    const result = { drafts, note: 'עדיין לא הועלה למערכת. אפשר להשמיע (play_file מסוג draft), ואז להעלות (publish_draft) או לבטל (discard_draft).' };
+    await run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`,
+      ctx.system.id, ctx.via, ctx.who, JSON.stringify(params).slice(0, 2000), JSON.stringify(drafts.map((d) => ({ draft: d.draft, target: d.target }))), Date.now() - t0, nowSec());
+    (ctx.createdDrafts || []).push(...drafts.map((d) => d.draft));
+    return result;
+  };
   if (plainUpload(params)) {
+    // nothing to change: the original becomes the draft (Yemot converts it)
     const a = (ctx.attachments || [])[Number(String(params.source).split(':')[1]) - 1];
     if (!a) throw new Error(`אין קובץ מצורף מספר ${String(params.source).split(':')[1]}`);
     if (!a.bytes?.length) throw new Error('הקובץ המצורף ריק');
-    const name = String(params.name ?? '').trim();
-    if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
     const fileName = name || pad(await nextNumber(ctx.system.token, folder, ctx.fetchImpl));
-    const path = await upload(ctx.system.token, `/${folder}/${fileName}`, a.bytes, ctx.fetchImpl, a.mime || 'application/octet-stream', a.filename);
-    const result = { uploaded: [path], parts: 1, converted_by: 'ימות המשיח', size_kb: Math.round(a.bytes.length / 1024) };
-    await run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'ok', ?, ?)`,
-      ctx.system.id, ctx.via, ctx.who, JSON.stringify(params).slice(0, 2000), JSON.stringify(result), Date.now() - t0, nowSec());
-    return result;
+    return done([await makeDraft(env, ctx, { folder, file: fileName, bytes: a.bytes, mime: a.mime || 'application/octet-stream', filename: a.filename, params })]);
   }
   let audio = await source(env, ctx, params.source);
   if (params.start != null || params.end != null) audio = trim(audio, params.start, params.end);
@@ -161,18 +191,14 @@ export async function runJob(env, ctx, params) {
   }
   if (seconds(audio) < 0.3) throw new Error('התוצאה ריקה (פחות משליש שנייה), ולכן לא הועלתה');
   const parts = params.split_every ? split(audio, params.split_every) : [audio];
-  const name = String(params.name ?? '').trim();
-  if (name && !/^[\w\-]{1,60}$/.test(name)) throw new Error(`שם קובץ לא תקין: ${name}`);
-  let n = /^\d+$/.test(name) ? Number(name) : name ? null : await nextNumber(ctx.system.token, folder, ctx.fetchImpl);
-  const uploaded = [];
+  const n = /^\d+$/.test(name) ? Number(name) : name ? null : await nextNumber(ctx.system.token, folder, ctx.fetchImpl);
+  const width = /^\d+$/.test(name) ? Math.max(3, name.length) : 3;
+  const drafts = [];
   for (let i = 0; i < parts.length; i++) {
-    const fileName = n != null ? pad(n + i) : parts.length > 1 ? `${name}_${i + 1}` : name;
-    uploaded.push(await upload(ctx.system.token, `/${folder}/${fileName}`, encodeWav(parts[i].samples, parts[i].rate), ctx.fetchImpl, 'audio/wav'));
+    const fileName = n != null ? String(n + i).padStart(width, '0') : parts.length > 1 ? `${name}_${i + 1}` : name;
+    drafts.push(await makeDraft(env, ctx, { folder, file: fileName, bytes: encodeWav(parts[i].samples, parts[i].rate), seconds: Math.round(seconds(parts[i])), params }));
   }
-  const result = { uploaded, parts: parts.length, seconds: Math.round(parts.reduce((s, p) => s + seconds(p), 0)) };
-  await run(env, `INSERT INTO ai_jobs (system_id, via, who, request, result, status, ms, at) VALUES (?, ?, ?, ?, ?, 'ok', ?, ?)`,
-    ctx.system.id, ctx.via, ctx.who, JSON.stringify(params).slice(0, 2000), JSON.stringify(result), Date.now() - t0, nowSec());
-  return result;
+  return done(drafts);
 }
 
 /** A failed job is logged too (the AI tells the caller why). */
