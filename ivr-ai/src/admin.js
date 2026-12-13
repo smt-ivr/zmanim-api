@@ -126,6 +126,10 @@ async function phoneView(env, cfg, phone, row, stats, groups = null) {
     instr_mode: row?.instr_mode || 'add',
     topics: row?.topics || '',
     eff_topics: rules.topics,
+    say_remaining: row?.say_remaining ?? null,
+    allow_service: row?.allow_service ?? null,
+    eff_say_remaining: rules.sayRemaining,
+    eff_allow_service: rules.allowService,
     group_id: row?.group_id ?? null,
     group_name: rules.groupName,
     shared: rules.sharedQ,
@@ -231,14 +235,15 @@ const ROUTES = [
     const t = nowSec();
     const groupId = optInt(b.group_id, 1, 1e9, 'הקבוצה');
     if (groupId && !(await getGroup(env, groupId))) throw new HttpError(400, 'הקבוצה לא נמצאה');
-    await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, group_id, music_per_day, topics, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const tri = (v) => (v === true ? 1 : v === false ? 0 : null); // null = not set here
+    await run(env, `INSERT INTO ai_phones (phone, name, status, max_q, per, per_call, instructions, instr_mode, group_id, music_per_day, topics, say_remaining, allow_service, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(phone) DO UPDATE SET name = excluded.name, status = excluded.status, max_q = excluded.max_q, per = excluded.per,
         per_call = excluded.per_call, instructions = excluded.instructions, instr_mode = excluded.instr_mode,
-        group_id = excluded.group_id, music_per_day = excluded.music_per_day, topics = excluded.topics, updated_at = excluded.updated_at`,
+        group_id = excluded.group_id, music_per_day = excluded.music_per_day, topics = excluded.topics, say_remaining = excluded.say_remaining, allow_service = excluded.allow_service, updated_at = excluded.updated_at`,
     phone, String(b.name ?? '').trim().slice(0, 80), status, optInt(b.max_q, 0, 99999, 'מספר השאלות'), per,
     optInt(b.per_call, 1, 100, 'מספר השאלות לשיחה'), String(b.instructions ?? '').trim().slice(0, 8000), b.instr_mode === 'replace' ? 'replace' : 'add',
-    groupId, optInt(b.music_per_day, 0, 1000, 'מספר קטעי המוזיקה'), String(b.topics ?? '').trim().slice(0, 1000), t, t);
+    groupId, optInt(b.music_per_day, 0, 1000, 'מספר קטעי המוזיקה'), String(b.topics ?? '').trim().slice(0, 1000), tri(b.say_remaining), tri(b.allow_service), t, t);
     return json({ ok: true });
   }],
   ['DELETE', /^phones\/([^/]+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_phones WHERE phone = ?`, phoneParam(m[1])); return json({ ok: true }); }],

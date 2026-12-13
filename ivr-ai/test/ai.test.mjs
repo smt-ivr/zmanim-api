@@ -1183,3 +1183,26 @@ test('questions about the service under a topics limit: allowed by default, bloc
   assert.match(await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'z', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-נשארו לך 9 שאלות/);
   assert.equal(guard.length, 0);
 });
+
+test('per phone (phones and permissions): its own "say how many are left" and "service questions", over the client and the general', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', sayRemaining: true }));
+  await admin(env, 'PUT', 'phones/0508181818', { say_remaining: false, allow_service: false, topics: 'ימות המשיח' }, token);
+  const p = (await admin(env, 'GET', 'phones/0508181818', null, token)).data;
+  assert.equal(p.say_remaining, 0);
+  assert.equal(p.eff_say_remaining, false);
+  assert.doesNotMatch(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'a' }), /נותרו/);
+  // service questions blocked for this phone: the guard decides
+  const guard = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    if (/שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')) { guard.push(1); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"on_topic": false}' }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'נשארו 9.' }] } }] }));
+  };
+  assert.match(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'b', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-אני יכול לעזור רק/);
+  assert.equal(guard.length, 1);
+  // back to "as the general": the general yes applies
+  await admin(env, 'PUT', 'phones/0508181818', { say_remaining: null, allow_service: null, topics: 'ימות המשיח' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'c' }), /נותרו/);
+});

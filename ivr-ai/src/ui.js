@@ -523,6 +523,10 @@ async function openPhone(phone) {
     '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
     '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (p.music_per_day ?? '') + '" placeholder="' + (p.group_name ? 'מהקבוצה' : 'כללי') + ': ' + (p.eff_music ?? cfg.musicPerDay) + '"></label></div>' +
     '<p class="hint">שדה ריק לוקח את ההגדרה מהקבוצה, ואם אין קבוצה, מההגדרה הכללית. הגבלה אישית לא נספרת במכסה המשותפת של הקבוצה.</p>' +
+    '<div class="section-t">' + ic('chat') + ' בשיחה</div><div class="grid2">' +
+    '<label class="f">בתחילת שיחה, להשמיע כמה שאלות נותרו<select name="say_remaining">' + [['', 'כמו בהגדרה הכללית (' + (p.eff_say_remaining === false && p.say_remaining == null ? 'לא' : 'כן') + ')'], ['1', 'כן, להשמיע'], ['0', 'לא להשמיע']].map(([k, t]) => '<option value="' + k + '"' + (String(p.say_remaining ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f">שאלות על השירות (כמה נותרו, המכסה) כשהנושאים מוגבלים<select name="allow_service">' + [['', 'כמו בהגדרה הכללית'], ['1', 'מותרות'], ['0', 'חסומות']].map(([k, t]) => '<option value="' + k + '"' + (String(p.allow_service ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '</div>' +
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="' + esc(p.eff_topics && !p.topics ? 'מהקבוצה או מההגדרה הכללית: ' + p.eff_topics : 'למשל: מערכות טלפוניות בימות המשיח') + '">' + esc(p.topics || '') + '</textarea>' +
     '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה (או מהקבוצה ומההגדרה הכללית).</p>' +
@@ -547,6 +551,7 @@ async function openPhone(phone) {
         name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'pper') || null, per_call: f.get('per_call'),
         group_id: f.get('group_id') || null, music_per_day: f.get('music_per_day'),
         instructions: f.get('instructions'), instr_mode: f.get('instr_mode'), topics: f.get('topics') || '',
+        say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1', allow_service: f.get('allow_service') === '' ? null : f.get('allow_service') === '1',
       } });
       d.close(); toast('נשמר'); if (state.tab === 'phones') viewPhones().catch(fail);
     } catch (e) { $('#perr').textContent = e.message; }
