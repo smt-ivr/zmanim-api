@@ -124,12 +124,12 @@ export async function sendMailBatch(env, mails) {
  * A mail with its own sender name and address (on the same domain as the site's sender) and its own HTML,
  * for separate services on this Worker (the AI line). Uses the same Resend account.
  */
-export async function sendMailAs(env, { fromName, fromLocal, to, subject, html, text, headers }) {
+export async function sendMailAs(env, { fromName, fromLocal, to, subject, html, text, headers, attachments }) {
   const s = await mailSettings(env);
   const domain = /@([^>\s]+)/.exec(s.mail_from)?.[1];
   if (!domain) throw new HttpError(409, 'MAIL_OFF', 'כתובת השולח לא מוגדרת');
   const addr = `${fromLocal}@${domain}`;
-  await postResend(s, 'emails', { from: `${fromName} <${addr}>`, to: [to], subject, html, text, reply_to: addr, ...(headers ? { headers } : {}) });
+  await postResend(s, 'emails', { from: `${fromName} <${addr}>`, to: [to], subject, html, text, reply_to: addr, ...(headers ? { headers } : {}), ...(attachments?.length ? { attachments } : {}) });
 }
 
 async function mailSettings(env) {

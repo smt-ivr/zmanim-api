@@ -9,7 +9,8 @@ import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhon
 import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
-import { playCopy, recentTakes, saveTake, systemFor } from './files.js';
+import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
+import { pendingDrafts } from './drafts.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -106,7 +107,8 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } 
     if (!rules.allowed) return reply(endCall([T.denied]));
     const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     c.conv = await getCall(env, c.callId);
-    c.system = await systemFor(env, { phone }); // a system linked to the caller: audio jobs and recordings
+    c.systems = await systemsFor(env, { phone }); // the systems of the caller's client: audio jobs and recordings
+    c.system = c.systems[0] || null;
     const q = lastQuestion(p);
     if (c.conv.restart) {
       // Yemot entered the extension again after "a new conversation": start it (values from before are ignored)
@@ -172,7 +174,7 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, system: c.system, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, systems: c.systems, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
@@ -233,6 +235,8 @@ async function callerInfo(c) {
     `בשיחה אחת מותרות ${rules.perCall} שאלות. בשיחה הנוכחית נשאלו לפני השאלה הזו ${inCall}.`,
     next,
   ];
+  const drafts = c.system ? await pendingDrafts(env, phone) : [];
+  if (drafts.length) lines.push(`טיוטות שמחכות להחלטה (עוד לא הועלו): ${drafts.map((d) => `טיוטה ${d.id} ל-${d.system} /${d.target_folder ? `${d.target_folder}/` : ''}${d.target_file}`).join(', ')}.`);
   const takes = c.system ? await recentTakes(env, phone, 3) : [];
   if (takes.length) lines.push(`הקלטות שהמתקשר הקליט לשלוחות (מהחדשה): ${takes.map((t) => `take:${t.id}${t.call_id === c.callId ? ' (בשיחה הזו)' : ''}`).join(', ')}.`);
   return lines.join('\n');
