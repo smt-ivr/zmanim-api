@@ -222,7 +222,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_my_files', 'play_file', 'create_music']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -1236,4 +1236,55 @@ test('moving the old clients: two of them on the same phone give it both systems
   const row = await env.DB.prepare(`SELECT * FROM ai_phones WHERE phone = '0509990000'`).first();
   assert.equal(row.name, 'ראובן');
   assert.equal(row.emails, 'r@example.com');
+});
+
+test('memory: every call is new; on request the last conversation (or one by date) is resumed; a deleted one is out of reach', async () => {
+  const { env, key } = await setup();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', history: true }));
+  const seen = [];
+  let step = null;
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    seen.push(b);
+    const last = b.contents.at(-1).parts[0];
+    if (step && !last.functionResponse) { const s = step; step = null; return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: s }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: last.functionResponse ? 'בסדר.' : 'תשובה.' }] } }] }));
+  };
+  const P = '0501231234';
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c1', q1: 'דיברנו על בניית שלוחה 5' }, f);
+  // a new call: no memory of the first
+  seen.length = 0;
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c2', q1: 'שלום' }, f);
+  assert.equal(seen[0].contents.length, 1);
+  // asked explicitly: resumes the last one, and it stays in the conversation
+  step = { name: 'resume_conversation', args: { which: 'last' } };
+  seen.length = 0;
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c3', q1: 'תמשיך מאיפה שהפסקנו' }, f);
+  assert.match(JSON.stringify(seen.at(-1).contents.at(-1)), /"question":"שלום"/); // the last call
+  // or an earlier one, from the list
+  const { listConversations } = await import('../src/memory.js');
+  const older = (await listConversations(env, P, 'c3#0')).find((x) => /שלוחה 5/.test(x.first_question));
+  step = { name: 'resume_conversation', args: { id: older.id } };
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c3', q1: 'תמשיך מאיפה שהפסקנו', q2: 'בעצם השיחה על שלוחה 5' }, f);
+  seen.length = 0;
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c3', q1: 'תמשיך מאיפה שהפסקנו', q2: 'בעצם השיחה על שלוחה 5', q3: 'ומה הלאה?' }, f);
+  assert.match(JSON.stringify(seen[0].contents), /בניית שלוחה 5/); // it stays in the conversation
+  // a list by date
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  assert.equal((await listConversations(env, P, 'none', { date: today })).length, 3);
+  assert.equal((await listConversations(env, P, 'none', { date: '2000-01-01' })).length, 0);
+  // "delete this conversation": out of reach for the AI, still in the admin page (marked)
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c4', q1: 'עוד סוד' }, f);
+  step = { name: 'forget_conversation', args: { which: 'current' } };
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c4', q1: 'עוד סוד', q2: 'תמחק את השיחה הזאת' }, f);
+  const hidden = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = 'c4' AND hidden = 1`).first();
+  assert.equal(hidden.n, 2);
+  step = { name: 'resume_conversation', args: { which: 'last' } };
+  seen.length = 0;
+  await call(env, { key, ApiPhone: P, ApiCallId: 'c5', q1: 'תיזכר בשיחה האחרונה' }, f);
+  const said = JSON.stringify(seen.at(-1).contents.at(-1));
+  assert.doesNotMatch(said, /עוד סוד/);
+  assert.match(said, /ומה הלאה/); // the one before it (with what it continued)
+  // another caller cannot reach them
+  assert.equal((await listConversations(env, '0509999999', 'none')).length, 0);
 });

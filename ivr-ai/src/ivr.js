@@ -11,6 +11,7 @@ import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
 import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
 import { pendingDrafts } from './drafts.js';
+import { convKey, historyOf } from './memory.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -166,15 +167,14 @@ async function onQuestion(c, { n, value }) {
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return endCall([limitLine(rules.per)]);
 
   const account = await callerInfo(c);
-  const history = cfg.history
-    ? await all(env, `SELECT question, answer FROM ai_messages WHERE call_id = ? AND status = 'ok' AND id > ? ORDER BY id`, callId, c.conv.from_id)
-    : [];
+  const conv = convKey(callId, c.conv.from_id);
+  const history = cfg.history ? await historyOf(env, c.phone, conv) : [];
   const t0 = Date.now();
   const record = cfg.listenMode !== 'voice';
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, systems: c.systems, limited: !!rules.topics, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, conv, systems: c.systems, limited: !!rules.topics, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
@@ -186,8 +186,8 @@ async function onQuestion(c, { n, value }) {
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
-    if (question && rules.topics && !row.hangup && !row.newConversation && !(rules.allowService && aboutTheService(question))) {
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, memory: fns.state.memory, hidden: fns.state.forgotCurrent, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    if (question && rules.topics && !row.hangup && !row.newConversation && !row.memory && !(rules.allowService && aboutTheService(question))) {
       // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
       let ok = false;
       try { ok = await onTopic({ key, cfg, topics: rules.topics, question, answer: r.text, allowService: rules.allowService, fetchImpl: c.fetchImpl }); }
@@ -203,8 +203,9 @@ async function onQuestion(c, { n, value }) {
   for (const s of secrets) for (const k of ['question', 'answer']) row[k] = String(row[k] ?? '').split(s).join('****');
   const keep = record && cfg.keepRecordings && row.status !== 'empty' && !secrets.length;
   if (record && token && !keep) await remove(token, path, c.fetchImpl);
-  await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at, rec, speaker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec(), keep ? path : null, row.speaker || null);
+  await run(env, `INSERT INTO ai_messages (call_id, q_name, phone, question, answer, status, error, ms, tokens, at, rec, speaker, conv, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT DO NOTHING`, callId, name, c.phone, row.question.slice(0, 4000), row.answer, row.status, row.error, Date.now() - t0, row.tokens, nowSec(), keep ? path : null, row.speaker || null,
+  convKey(callId, c.conv.from_id), row.hidden ? 1 : null);
   if (row.status === 'ok' && cfg.voice === 'gemini' && token) {
     // A Gemini voice: the whole reply (the answer and what follows it) is spoken by a TTS model and uploaded to
     // Yemot. On any failure Yemot reads the text.

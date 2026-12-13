@@ -363,7 +363,7 @@ const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</spa
 function msgItem(m, { del = false } = {}) {
   return '<div class="msg"><div class="msg-h">' + ic('phone', ' style="width:14px;height:14px"') + '<button class="link" data-phone="' + esc(m.phone) + '">' + phoneLabel(m.phone, m.name) + '</button>' +
     '<span>' + fmtDate(m.at) + '</span>' + (m.ms ? '<span class="chip">' + (m.ms / 1000).toFixed(1) + ' שנ׳</span>' : '') +
-    (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + '<span class="grow"></span>' +
+    (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + (m.hidden ? '<span class="chip warn" title="המתקשר ביקש למחוק את השיחה: ה-AI לא ניגש אליה יותר">נמחקה מהזיכרון</span>' : '') + '<span class="grow"></span>' +
     (m.speaker ? '<span class="chip">' + esc(m.speaker) + '</span>' : '') +
     (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '" title="השמעת ההקלטה">' + ic('send') + ' הקלטה</button>' : '') +
     (del ? '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button>' : '') + '</div>' +
