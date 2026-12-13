@@ -953,3 +953,16 @@ test('e-mail uploads: a plain upload goes as is (Yemot converts it); a conversio
   await assert.rejects(() => runJob(env, { system, via: 'email', who: 'x', attachments: [{ filename: 'a.mp3', mime: 'audio/mpeg', bytes: mp3 }], fetchImpl: empty, waitMs: 1 }, { source: 'attachment:1', folder: '6', start: 0, end: 2 }), /לא הצליחו להמיר/);
   assert.equal(y.files.size, before);
 });
+
+test('the admin instructions are repeated last, as top priority (a restriction is not washed out by the tool notes)', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'phones/0504545454', { instructions: 'דבר רק על ימות המשיח', instr_mode: 'replace' }, token);
+  const sent = [];
+  await call(env, { key, ApiPhone: '0504545454', ApiCallId: 'pr', q1: 'מה המצב הפוליטי?' }, fakeGemini(sent));
+  const sys = sent[0].body.systemInstruction.parts[0].text;
+  assert.ok(sys.trim().endsWith('ואמור במה אתה כן יכול לעזור.'));
+  const last = sys.lastIndexOf('דבר רק על ימות המשיח');
+  assert.ok(last > sys.indexOf('יש לך כלים:'), 'the instruction comes again after the tools');
+  assert.match(sys, /לעולם אל תאמר שביצעת פעולה/);
+});

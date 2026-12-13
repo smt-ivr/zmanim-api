@@ -8,7 +8,7 @@ import { AiError, ask, listModels, pickVoice, speak, systemText, VOICE_INFO } fr
 import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotError } from './yemot.js';
 import { closeBrowser } from './browser.js';
 import { forgetJar } from './web.js';
-import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
+import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const body = (req) => req.json().catch(() => ({}));
@@ -293,7 +293,7 @@ const ROUTES = [
       // one browser for the whole test conversation (like a phone call): its id comes from the page
       const session = /^[\w-]{4,40}$/.test(String(b.session ?? '')) ? String(b.session) : String(Date.now());
       const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: phone || 'test', ctx: ctx.ctx, callId: `test-${session}`, fetchImpl: ctx.fetchImpl });
-      const instructions = [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg)].filter(Boolean).join('\n\n');
+      const instructions = [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), priorityNote(rules.instructions)].filter(Boolean).join('\n\n');
       const r = await ask({ key, cfg, instructions, question, history, fetchImpl: ctx.fetchImpl, functions: fns });
       return json({ answer: r.text, tokens: r.tokens, ms: Date.now() - t0, system: systemText(instructions, cfg), actions: r.actions, allowed: rules.allowed });
     } catch (e) {

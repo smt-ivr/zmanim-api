@@ -10,7 +10,7 @@ import { ask, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
 import { playCopy, recentTakes, saveTake, systemFor } from './files.js';
-import { ADMIN_NOTE, CALL_NOTE, callFunctions, userNote } from './tools.js';
+import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
 // ------------------------------------------------------------------ Yemot text
@@ -179,7 +179,7 @@ async function onQuestion(c, { n, value }) {
     const audio = record ? base64(await download(token, path, c.fetchImpl)) : null;
     const r = await ask({
       key, cfg, question: value, audio, history, fetchImpl: c.fetchImpl,
-      instructions: [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), account].filter(Boolean).join('\n\n'),
+      instructions: [rules.instructions, CALL_NOTE, fns.note, rules.admin ? ADMIN_NOTE : userNote(cfg), account, priorityNote(rules.instructions)].filter(Boolean).join('\n\n'),
       functions: fns,
     });
     const question = record ? r.question : value;
