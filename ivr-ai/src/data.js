@@ -155,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -228,6 +228,7 @@ export const DEFAULTS = {
   musicVocals: 'both',     // none = instrumental only | male = men only | both = men, or a woman when the caller asks for it         // pieces per phone per day (admins: no limit)
   searchModel: 'gemini-3.5-flash-lite', // a fast model for web searches (falls back to the answer model)
   browse: 'admin',        // browsing sites with forms and logins: off | admin (admin phones only) | all
+  topics: '',             // allowed topics only (a technical limit, checked after every answer); '' = any topic
   webSearch: true,        // the AI may look things up on the web (Google Search): weather, news, opening hours …
   adminPhones: [],
   adminName: '',          // who callers are told to ask for admin actions ("ask …")        // phones that may give admin commands by voice, and are not limited
@@ -277,6 +278,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     musicVocals: ['none', 'male', 'both'].includes(c.musicVocals) ? c.musicVocals : base.musicVocals,
     searchModel: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.searchModel ?? '')) ? String(c.searchModel) : base.searchModel,
     browse: ['off', 'admin', 'all'].includes(c.browse) ? c.browse : base.browse,
+    topics: text(c.topics, 1000, base.topics),
     webSearch: bool(c.webSearch, base.webSearch),
     adminName: text(c.adminName, 40, base.adminName),
     adminPhones: Array.isArray(c.adminPhones) ? [...new Set(c.adminPhones.map(normalizePhone).filter(Boolean))].slice(0, 20) : base.adminPhones,
@@ -338,6 +340,7 @@ export function rulesFor(cfg, row, phone = row?.phone, group = null) {
     sharedMusic: !!g.shared && r.music_per_day == null && !admin,
     resetAt: (sharedQ ? g.reset_at : r.reset_at) || 0,
     instructions: layer(layer(cfg.instructions, g.instructions, g.instr_mode), r.instructions, r.instr_mode),
+    topics: admin ? '' : String(r.topics || g.topics || cfg.topics || '').trim(), // the admin is never limited
   };
 }
 

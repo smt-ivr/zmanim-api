@@ -1041,3 +1041,36 @@ test('publishing: the rules of a system, overwriting only when confirmed, the ex
   const stranger = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0501110000', systems: [systems[1]], fetchImpl: y.fetchImpl });
   await assert.rejects(() => stranger.run('publish_draft', { ids: [again.drafts[0].draft] }), /לא נמצאה/);
 });
+
+test('topics limit: a separate guard replaces an answer outside the topics; no general tools; when the guard fails, no answer', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'phones/0509797979', { topics: 'מערכות טלפוניות בימות המשיח' }, token);
+  assert.equal((await admin(env, 'GET', 'phones/0509797979', null, token)).data.eff_topics, 'מערכות טלפוניות בימות המשיח');
+  let verdict = 'false';
+  const bodies = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    if (/שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')) {
+      if (verdict === 'error') return new Response('{}', { status: 500 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: `{"on_topic": ${verdict}}` }] } }] }));
+    }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'נתניהו ולפיד מתחרים.' }] } }] }));
+  };
+  const base = { key, ApiPhone: '0509797979' };
+  const r1 = await call(env, { ...base, ApiCallId: 't1', q1: 'מה המצב הפוליטי?' }, f);
+  assert.match(r1, /^read=t-אני יכול לעזור רק בנושאים האלה\.t-מערכות טלפוניות בימות המשיח/);
+  assert.doesNotMatch(r1, /נתניהו/);
+  // the answering model got no web search, browsing or music
+  const names = bodies[0].tools[0].functionDeclarations.map((d) => d.name);
+  assert.ok(!names.includes('web_search') && !names.includes('read_url') && !names.includes('create_music') && !names.includes('web_browser'));
+  assert.match(bodies[0].systemInstruction.parts[0].text, /מותר לדבר רק על: מערכות טלפוניות בימות המשיח/);
+  verdict = 'true';
+  assert.match(await call(env, { ...base, ApiCallId: 't2', q1: 'שאלה על שלוחה' }, f), /^read=t-נתניהו/); // allowed: the answer as is
+  verdict = 'error';
+  assert.match(await call(env, { ...base, ApiCallId: 't3', q1: 'x' }, f), /^read=t-לא הצלחתי לבדוק/);
+  // a phone without a limit: no guard call at all
+  bodies.length = 0;
+  await call(env, { key, ApiPhone: '0501212121', ApiCallId: 't4', q1: 'x' }, f);
+  assert.ok(!bodies.some((b) => /שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')));
+});
