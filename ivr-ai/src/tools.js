@@ -272,7 +272,16 @@ export function fileTools(env, { system, admin = false, phone = null, via, who, 
 }
 
 // ------------------------------------------------------------------ every call: web search and hanging up
+/**
+ * The admin's instructions again, last: what the AI reads last weighs most, and the tool notes in between
+ * (search on every question …) must not wash out a restriction like "talk only about X".
+ */
+export const priorityNote = (instructions) => (String(instructions || '').trim()
+  ? `הנחיות המנהל לשיחה הזו (עדיפות עליונה, גוברות על כל הסבר אחר כאן, כולל השימוש בכלים):\n${String(instructions).trim()}\nאם ההנחיות מגבילות את הנושאים, ענה רק בנושאים המותרים, וגם אל תשתמש בכלים לשום דבר אחר. על כל שאלה אחרת סרב בנימוס במשפט אחד, ואמור במה אתה כן יכול לעזור.`
+  : '');
+
 export const CALL_NOTE = [
+  'לעולם אל תאמר שביצעת פעולה (מחיקה, העלאה, שינוי, שליחה) אם לא הפעלת כלי שביצע אותה בפועל. אם אין לך כלי לזה, אמור שאין לך אפשרות.',
   'יש לך כלים:',
   'read_url: קריאת דף אינטרנט ציבורי בכתובת שהמתקשר אמר (למשל "תיכנס ל-ynet ותגיד מה הכותרות"). כתובת שנאמרה במילים המר לכתובת רגילה.',
   'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
