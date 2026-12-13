@@ -2,7 +2,7 @@
 // extension 3", "cut the first 20 seconds", "add quiet music from 9/000 …"). Only addresses linked to a
 // connected system are served; the AI reads the request, runs the jobs on that system, and answers by mail.
 import { geminiKey, getConfig, rulesOfEmail } from './data.js';
-import { ask, nowText, offTopicText, onTopic } from './gemini.js';
+import { aboutTheService, ask, nowText, offTopicText, onTopic } from './gemini.js';
 import { fileTools, FILE_NOTE, priorityNote } from './tools.js';
 import { systemsFor } from './files.js';
 import { draftAudio, pendingDrafts } from './drafts.js';
@@ -58,7 +58,7 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
       functions: tools,
     });
     answer = r.text;
-    if (rules.topics) {
+    if (rules.topics && !aboutTheService(`${parsed.subject || ''} ${parsed.text || ''}`)) {
       // the technical topics limit, as in a call: a separate check; when it cannot tell, no answer
       let ok = false;
       try { ok = await onTopic({ key, cfg, topics: rules.topics, question: request, answer, fetchImpl }); } catch (e) { console.error('[ivr-ai] mail topic guard', e?.message || e); }

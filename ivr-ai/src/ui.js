@@ -882,9 +882,11 @@ function openClient(x, systems) {
     '<label class="f" style="margin-top:12px">מיילים (מופרדים בפסיק)<input name="emails" dir="ltr" value="' + esc(v.emails) + '" placeholder="name@example.com"></label>' +
     '<label class="f" style="margin-top:12px">טלפונים (מופרדים בפסיק)<input name="phones" dir="ltr" value="' + esc(v.phones) + '" placeholder="0501234567"></label>' +
     '<p class="hint">כל מייל וטלפון שייך ללקוח אחד בלבד.</p>' +
+    '<label class="f" style="margin-top:12px">בתחילת שיחה, להשמיע כמה שאלות נותרו<select name="say_remaining">' +
+      [['', 'כמו בהגדרה הכללית'], ['1', 'כן, להשמיע'], ['0', 'לא להשמיע']].map(([k, t]) => '<option value="' + k + '"' + (String(v.say_remaining ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד ללקוח</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="ריק = כמו בהגדרה הכללית. למשל: מערכות טלפוניות בימות המשיח">' + esc(v.topics || '') + '</textarea>' +
-    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. הגדרה של טלפון מסוים גוברת.</p>' +
+    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. שאלות על השירות עצמו (כמה שאלות נותרו, המכסה, מה אפשר לשאול) תמיד מותרות. הגדרה של טלפון מסוים גוברת.</p>' +
     '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI ללקוח (בטלפונים ובמיילים שלו)</div>' +
     '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions || '') + '</textarea>' +
     '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
@@ -894,7 +896,7 @@ function openClient(x, systems) {
   $('#csave').onclick = async () => {
     const f = new FormData($('#cfm'));
     try {
-      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode') } });
+      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode'), say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1' } });
       d.close(); toast('נשמר'); viewSystems().catch(fail);
     } catch (e) { $('#cerr').textContent = e.message; }
   };

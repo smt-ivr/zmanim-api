@@ -6,7 +6,7 @@
 // highest name present. Answers are saved per (ApiCallId, name): a repeated request answers the same
 // way without asking Gemini again, and the earlier questions of the call are the AI's history.
 import { all, first, geminiKey, getConfig, getKey, getPhone, init, normalizePhone, nowSec, rulesOf, run, speakPer, usedQuestions } from './data.js';
-import { ask, offTopicText, onTopic, speak } from './gemini.js';
+import { aboutTheService, ask, offTopicText, onTopic, speak } from './gemini.js';
 import { forgetJar } from './web.js';
 import { closeBrowser } from './browser.js';
 import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
@@ -132,7 +132,7 @@ async function start(c) {
   if (rules.maxQ > 0) {
     const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
     if (used >= rules.maxQ) return endCall([limitLine(rules.per)]);
-    if (cfg.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
+    if (rules.sayRemaining) lines.unshift(remainingLine(rules.maxQ - used, rules.per));
   }
   return listen(c, lines, c.conv.base + 1);
 }
@@ -187,7 +187,7 @@ async function onQuestion(c, { n, value }) {
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
     row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
-    if (question && rules.topics && !row.hangup && !row.newConversation) {
+    if (question && rules.topics && !row.hangup && !row.newConversation && !aboutTheService(question)) {
       // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
       let ok = false;
       try { ok = await onTopic({ key, cfg, topics: rules.topics, question, answer: r.text, fetchImpl: c.fetchImpl }); }
