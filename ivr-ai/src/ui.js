@@ -326,12 +326,12 @@ function renderLogin(msg = '') {
 const TABS = [
   ['home', 'סקירה', 'home'],
   ['messages', 'שיחות', 'chat'],
-  ['phones', 'טלפונים והרשאות', 'users'],
+  ['phones', 'לקוחות', 'users'],
   ['groups', 'קבוצות', 'shield'],
   ['rules', 'הגבלות והנחיות', 'shield'],
   ['test', 'בדיקה', 'spark'],
   ['audio', 'יצירת אודיו', 'chat'],
-  ['systems', 'לקוחות ומערכות', 'phone'],
+  ['systems', 'מערכות וטיוטות', 'phone'],
   ['setup', 'חיבור והגדרות', 'sliders'],
 ];
 
@@ -476,7 +476,7 @@ async function viewPhones() {
     $('#plist').innerHTML = rows.length ? '<div class="table-wrap"><table><thead><tr><th>טלפון</th><th>מצב</th><th>שימוש בתקופה</th><th class="hide-sm">הגבלות</th><th class="hide-sm">שאלות בסך הכל</th><th class="hide-sm">אחרון</th></tr></thead><tbody>' +
       rows.map((p) => {
         const [st, c] = STATUS[p.status];
-        const own = [p.max_q != null || p.per ? 'מכסה' : '', p.per_call != null ? 'לשיחה' : '', p.instructions ? (p.instr_mode === 'replace' ? 'הנחיות במקום' : 'הנחיות') : ''].filter(Boolean);
+        const own = [p.max_q != null || p.per ? 'מכסה' : '', p.per_call != null ? 'לשיחה' : '', p.instructions ? (p.instr_mode === 'replace' ? 'הנחיות במקום' : 'הנחיות') : '', (p.system_ids || []).length ? 'מערכות: ' + p.system_ids.length : '', p.emails ? 'מייל' : ''].filter(Boolean);
         return '<tr class="click" data-open="' + esc(p.phone) + '"><td>' + phoneLabel(p.phone, p.name) + (p.group_name ? ' <span class="chip gold">' + esc(p.group_name) + (p.shared ? ' · משותף' : '') + '</span>' : '') + '</td>' +
           '<td><span class="chip ' + c + '">' + st + '</span>' + (!p.allowed && p.status !== 'blocked' ? ' <span class="chip warn">לא מורשה</span>' : '') + '</td>' +
           '<td class="num">' + (p.limit > 0 ? num(p.used) + ' / ' + num(p.limit) + ' <span class="muted small">' + perText(p.eff_per) + '</span>' : num(p.used) + ' <span class="muted small">ללא הגבלה</span>') + '</td>' +
@@ -494,7 +494,7 @@ async function viewPhones() {
     '<button class="link" id="gorules">שינוי</button></div></div>' +
     '<div class="card"><div class="card-h"><div class="search">' + ic('search') + '<input id="pq" placeholder="חיפוש לפי מספר או שם" value="' + esc(state.pq) + '"></div>' +
     '<div class="seg"><button data-pf="all">הכל</button><button data-pf="allowed">מורשים <span class="count" id="cnt-allowed"></span></button><button data-pf="blocked">חסומים <span class="count" id="cnt-blocked"></span></button><button data-pf="custom">עם הגדרות אישיות</button></div>' +
-    '<button class="btn primary" id="addp">' + ic('plus') + ' הוספת טלפון</button></div><div id="plist"></div></div>';
+    '<button class="btn primary" id="addp">' + ic('plus') + ' לקוח חדש</button></div><div id="plist"></div></div>';
   $('#gorules').onclick = () => showTab('rules');
   $('#pq').oninput = (e) => { state.pq = e.target.value.trim(); draw(); };
   $$('[data-pf]').forEach((b) => { b.onclick = () => { state.pfilter = b.dataset.pf; draw(); }; });
@@ -506,8 +506,10 @@ async function openPhone(phone) {
   const p = phone ? await api('phones/' + encodeURIComponent(phone)) : { phone: '', name: '', status: 'default', max_q: null, per: null, per_call: null, instructions: '', instr_mode: 'add', has_rules: false, used: 0, total: 0, limit: 0 };
   const cfg = (await api('config')).config;
   const groups = await api('groups');
+  const systems = await api('systems');
+  const host = location.hostname.replace(/^www\./, '');
   const recent = phone ? (await api('messages?phone=' + encodeURIComponent(phone))).rows.slice(0, 5) : [];
-  const d = dialog(phone ? ic('phone') + ' ' + phoneLabel(p.phone, p.name) : ic('plus') + ' הוספת טלפון',
+  const d = dialog(phone ? ic('phone') + ' ' + phoneLabel(p.phone, p.name) : ic('plus') + ' לקוח חדש',
     (phone ? '<div class="row" style="margin-bottom:14px;gap:14px"><span class="chip ' + STATUS[p.status][1] + '">' + STATUS[p.status][0] + '</span>' +
       '<span>שימוש בתקופה הנוכחית: <b>' + num(p.used) + '</b>' + (p.limit > 0 ? ' מתוך ' + num(p.limit) + ' ' + perText(p.eff_per) : ' (ללא הגבלה)') + '</span>' +
       '<span class="muted">' + num(p.total) + ' שאלות בסך הכל</span></div>' : '') +
@@ -523,6 +525,15 @@ async function openPhone(phone) {
     '<label class="f">כמה שאלות בשיחה אחת<input name="per_call" type="number" min="1" max="100" value="' + (p.per_call ?? '') + '" placeholder="כללי: ' + cfg.perCall + '"></label>' +
     '<label class="f">קטעי מוזיקה ביום (0 = אסור)<input name="music_per_day" type="number" min="0" max="1000" value="' + (p.music_per_day ?? '') + '" placeholder="' + (p.group_name ? 'מהקבוצה' : 'כללי') + ': ' + (p.eff_music ?? cfg.musicPerDay) + '"></label></div>' +
     '<p class="hint">שדה ריק לוקח את ההגדרה מהקבוצה, ואם אין קבוצה, מההגדרה הכללית. הגבלה אישית לא נספרת במכסה המשותפת של הקבוצה.</p>' +
+    '<div class="section-t">' + ic('send') + ' מיילים ומערכות</div>' +
+    '<label class="f">מיילים של הלקוח (מופרדים בפסיק)<input name="emails" dir="ltr" value="' + esc(p.emails || '') + '" placeholder="name@example.com"></label>' +
+    (systems.length ? '<div class="grid2" style="margin-top:10px">' + systems.map((sy) => '<label class="switch"><input type="checkbox" name="sys" value="' + sy.id + '"' + ((p.system_ids || []).includes(sy.id) ? ' checked' : '') + '><div><b>' + esc(sy.name) + '</b></div></label>').join('') + '</div>'
+      : '<p class="hint">עדיין לא חוברו מערכות (בלשונית "מערכות וטיוטות").</p>') +
+    '<p class="hint">מייל ל-<b dir="ltr">ai@' + esc(host) + '</b> מהכתובות האלה, או שיחה מהטלפון הזה, עובדים על המערכות שסומנו (קודם טיוטה, ורק אחרי אישור עולה לשלוחה). עם יותר ממערכת אחת, ה-AI שואל באיזו לטפל. המיילים מקבלים את אותן הגדרות של הלקוח (הנחיות, נושאים). כל מייל שייך ללקוח אחד בלבד.</p>' +
+    '<div class="section-t">' + ic('chat') + ' בשיחה</div><div class="grid2">' +
+    '<label class="f">בתחילת שיחה, להשמיע כמה שאלות נותרו<select name="say_remaining">' + [['', 'כמו בהגדרה הכללית (' + (p.eff_say_remaining === false && p.say_remaining == null ? 'לא' : 'כן') + ')'], ['1', 'כן, להשמיע'], ['0', 'לא להשמיע']].map(([k, t]) => '<option value="' + k + '"' + (String(p.say_remaining ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<label class="f">שאלות על השירות (כמה נותרו, המכסה) כשהנושאים מוגבלים<select name="allow_service">' + [['', 'כמו בהגדרה הכללית'], ['1', 'מותרות'], ['0', 'חסומות']].map(([k, t]) => '<option value="' + k + '"' + (String(p.allow_service ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '</div>' +
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="' + esc(p.eff_topics && !p.topics ? 'מהקבוצה או מההגדרה הכללית: ' + p.eff_topics : 'למשל: מערכות טלפוניות בימות המשיח') + '">' + esc(p.topics || '') + '</textarea>' +
     '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה (או מהקבוצה ומההגדרה הכללית).</p>' +
@@ -547,6 +558,8 @@ async function openPhone(phone) {
         name: f.get('name'), status: f.get('status'), max_q: f.get('max_q'), per: readPer(d, 'pper') || null, per_call: f.get('per_call'),
         group_id: f.get('group_id') || null, music_per_day: f.get('music_per_day'),
         instructions: f.get('instructions'), instr_mode: f.get('instr_mode'), topics: f.get('topics') || '',
+        emails: f.get('emails') || '', system_ids: f.getAll('sys').map(Number),
+        say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1', allow_service: f.get('allow_service') === '' ? null : f.get('allow_service') === '1',
       } });
       d.close(); toast('נשמר'); if (state.tab === 'phones') viewPhones().catch(fail);
     } catch (e) { $('#perr').textContent = e.message; }
@@ -664,7 +677,7 @@ async function viewRules() {
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד (לכל המתקשרים)</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="למשל: מערכות טלפוניות בימות המשיח, שלוחות, העלאה ועריכה של קבצים">' + esc(c.topics || '') + '</textarea>' +
     '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה. מנהל לא מוגבל.</p>' +
-    sw('allowService', c.allowService !== false, 'שאלות על השירות מותרות גם בהגבלת נושאים', 'כמה שאלות נותרו, המכסה, מה אפשר לשאול. ללקוח אפשר לקבוע אחרת') +
+    sw('allowService', c.allowService !== false, 'שאלות על השירות מותרות גם בהגבלת נושאים', 'כמה שאלות נותרו, המכסה, מה אפשר לשאול. לכל לקוח אפשר לקבוע אחרת') +
     '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI (לכל המתקשרים)</div>' +
     '<textarea name="instructions" rows="8" maxlength="8000">' + esc(c.instructions) + '</textarea>' +
     '<p class="hint">ההנחיות נשלחות ל-Gemini בכל שאלה, כהוראות מערכת. כאן קובעים על מה מותר ואסור לדבר, באיזה סגנון לענות, ומה לומר כשנשאלים על נושא אסור. לטלפון מסוים אפשר להוסיף הנחיות או להחליף אותן. ' +
@@ -784,11 +797,11 @@ const lines = (t) => String(t || '').split(/[\n,;]+/).map((x) => x.trim()).filte
 const target = (d) => '/' + (d.target_folder ? d.target_folder + '/' : '') + d.target_file;
 
 async function viewSystems() {
-  const [systems, clients, drafts, jobs] = await Promise.all([api('systems'), api('clients'), api('drafts'), api('jobs')]);
+  const [systems, drafts, jobs] = await Promise.all([api('systems'), api('drafts'), api('jobs')]);
   const host = location.hostname.replace(/^www\./, '');
   const waiting = drafts.filter((d) => d.status === 'draft');
   const main = $('#main');
-  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>לכל <b>לקוח</b> משייכים מיילים, טלפונים ומערכת אחת או יותר. מייל ל-<b dir="ltr">ai@' + esc(host) + '</b> עם קובץ שמע, או שיחה מטלפון של לקוח, יוצרים קודם <b>טיוטה</b>: שומעים אותה, ורק אחרי אישור היא עולה לשלוחה. ' +
+  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>את המערכות משייכים ל<b>לקוחות</b> (בלשונית "לקוחות"): לכל לקוח הטלפון שלו, המיילים שלו והמערכות שלו. מייל ל-<b dir="ltr">ai@' + esc(host) + '</b> עם קובץ שמע, או שיחה מהטלפון של הלקוח, יוצרים קודם <b>טיוטה</b>: שומעים אותה, ורק אחרי אישור היא עולה לשלוחה. ' +
     'לכל <b>מערכת</b> קובעים כללים: לאילו שלוחות מותר להעלות, מה חסום תמיד (למשל <span dir="ltr">/M1000</span>), ואם מותר לדרוס קבצים קיימים.</div></div>' +
 
     '<div class="card"><div class="card-h"><h3>' + ic('chat') + ' טיוטות שמחכות לאישור</h3><span class="chip">' + waiting.length + '</span></div>' +
@@ -803,11 +816,6 @@ async function viewSystems() {
         return '<tr class="click" data-s="' + x.id + '"><td><b>' + esc(x.name) + '</b></td><td dir="ltr" class="small">' + esc((r.allow || []).join(', ') || 'הכל') + '</td><td dir="ltr" class="small">' + esc((r.deny || []).join(', ') || '–') + '</td><td class="hide-sm small">' + esc((OVERWRITE.find((o) => o[0] === (r.overwrite || 'ask')) || [])[1] || '') + '</td></tr>'; }).join('') +
       '</tbody></table></div>' : '<div class="empty">' + ic('phone') + 'עדיין לא חוברו מערכות</div>') + '</div>' +
 
-    '<div class="card"><div class="card-h"><h3>' + ic('users') + ' לקוחות</h3><button class="btn primary" id="addc"' + (systems.length ? '' : ' disabled title="קודם מחברים מערכת"') + '>' + ic('plus') + ' לקוח חדש</button></div>' +
-    (clients.length ? '<div class="table-wrap"><table><thead><tr><th>לקוח</th><th>מערכות</th><th>מיילים</th><th>טלפונים</th></tr></thead><tbody>' +
-      clients.map((c) => '<tr class="click" data-c="' + c.id + '"><td><b>' + esc(c.name) + '</b></td><td>' + c.systems.map((n) => '<span class="chip accent">' + esc(n) + '</span>').join(' ') + '</td><td dir="ltr" class="small">' + esc(c.emails || '–') + '</td><td dir="ltr" class="small">' + esc(c.phones || '–') + '</td></tr>').join('') +
-      '</tbody></table></div>' : '<div class="empty">' + ic('users') + 'עדיין אין לקוחות</div>') + '</div>' +
-
     '<div class="card"><div class="card-h"><h3>' + ic('reset') + ' פעולות אחרונות</h3></div>' +
     (jobs.length ? jobs.slice(0, 40).map((j) => {
       let req = {}; try { req = JSON.parse(j.request); } catch {}
@@ -820,9 +828,7 @@ async function viewSystems() {
     }).join('') : '<div class="empty">' + ic('reset') + 'עדיין לא בוצעו פעולות</div>') + '</div>';
 
   $('#adds').onclick = () => openSystem(null);
-  if ($('#addc')) $('#addc').onclick = () => openClient(null, systems);
   $$('[data-s]', main).forEach((tr) => { tr.onclick = () => openSystem(systems.find((x) => x.id === +tr.dataset.s)); });
-  $$('[data-c]', main).forEach((tr) => { tr.onclick = () => openClient(clients.find((x) => x.id === +tr.dataset.c), systems); });
   $$('[data-dplay]', main).forEach((b) => { b.onclick = () => playUrl(b, 'drafts/' + b.dataset.dplay + '/audio'); });
   $$('[data-ddel]', main).forEach((b) => { b.onclick = async () => {
     if (!(await ask({ title: 'ביטול הטיוטה', text: 'הטיוטה לא תעלה למערכת ותימחק.', ok: 'ביטול הטיוטה', danger: true }))) return;
@@ -868,46 +874,11 @@ function openSystem(x) {
     } catch (e) { $('#serr').textContent = e.message; btn.disabled = false; }
   };
   if (x) $('#sdel').onclick = async () => {
-    if (!(await ask({ title: 'ניתוק המערכת', text: 'הלקוחות לא יוכלו יותר לעבוד עליה. הקבצים בימות המשיח לא נמחקים.', ok: 'ניתוק', danger: true }))) return;
+    if (!(await ask({ title: 'ניתוק המערכת', text: 'הלקוחות המשויכים לא יוכלו יותר לעבוד עליה. הקבצים בימות המשיח לא נמחקים.', ok: 'ניתוק', danger: true }))) return;
     try { await api('systems/' + x.id, { method: 'DELETE' }); d.close(); toast('נותק'); viewSystems().catch(fail); } catch (e) { fail(e); }
   };
 }
 
-function openClient(x, systems) {
-  const v = x || { name: '', emails: '', phones: '', system_ids: [] };
-  const d = dialog(x ? ic('users') + ' ' + esc(v.name) : ic('plus') + ' לקוח חדש',
-    '<form id="cfm"><label class="f">שם הלקוח<input name="name" required maxlength="60" value="' + esc(v.name) + '"></label>' +
-    '<div class="section-t">' + ic('phone') + ' מערכות</div><div class="grid2">' +
-    systems.map((sy) => '<label class="switch"><input type="checkbox" name="sys" value="' + sy.id + '"' + (v.system_ids.includes(sy.id) ? ' checked' : '') + '><div><b>' + esc(sy.name) + '</b></div></label>').join('') +
-    '</div><p class="hint">עם יותר ממערכת אחת, ה-AI שואל באיזו מהן לטפל.</p>' +
-    '<label class="f" style="margin-top:12px">מיילים (מופרדים בפסיק)<input name="emails" dir="ltr" value="' + esc(v.emails) + '" placeholder="name@example.com"></label>' +
-    '<label class="f" style="margin-top:12px">טלפונים (מופרדים בפסיק)<input name="phones" dir="ltr" value="' + esc(v.phones) + '" placeholder="0501234567"></label>' +
-    '<p class="hint">כל מייל וטלפון שייך ללקוח אחד בלבד.</p>' +
-    '<label class="f" style="margin-top:12px">בתחילת שיחה, להשמיע כמה שאלות נותרו<select name="say_remaining">' +
-      [['', 'כמו בהגדרה הכללית'], ['1', 'כן, להשמיע'], ['0', 'לא להשמיע']].map(([k, t]) => '<option value="' + k + '"' + (String(v.say_remaining ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
-    '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד ללקוח</div>' +
-    '<textarea name="topics" rows="2" maxlength="1000" placeholder="ריק = כמו בהגדרה הכללית. למשל: מערכות טלפוניות בימות המשיח">' + esc(v.topics || '') + '</textarea>' +
-    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. שאלות על השירות עצמו (כמה שאלות נותרו, המכסה, מה אפשר לשאול) מותרות או חסומות לפי ההגדרה למטה. הגדרה של טלפון מסוים גוברת.</p>' +
-    '<label class="f">שאלות על השירות עצמו (כמה שאלות נותרו, המכסה) כשהנושאים מוגבלים<select name="allow_service">' +
-      [['', 'כמו בהגדרה הכללית'], ['1', 'מותרות'], ['0', 'חסומות']].map(([k, t]) => '<option value="' + k + '"' + (String(v.allow_service ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
-    '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI ללקוח (בטלפונים ובמיילים שלו)</div>' +
-    '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions || '') + '</textarea>' +
-    '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
-    '<label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="replace"' + (v.instr_mode === 'replace' ? ' checked' : '') + '> במקום ההנחיות הכלליות</label></div>' +
-    '<p class="err" id="cerr"></p></form>',
-    '<button class="btn primary" id="csave">' + ic('check') + ' שמירה</button>' + (x ? '<button class="btn danger" id="cdel">' + ic('trash') + ' מחיקת הלקוח</button>' : ''));
-  $('#csave').onclick = async () => {
-    const f = new FormData($('#cfm'));
-    try {
-      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode'), say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1', allow_service: f.get('allow_service') === '' ? null : f.get('allow_service') === '1' } });
-      d.close(); toast('נשמר'); viewSystems().catch(fail);
-    } catch (e) { $('#cerr').textContent = e.message; }
-  };
-  if (x) $('#cdel').onclick = async () => {
-    if (!(await ask({ title: 'מחיקת הלקוח', text: 'המיילים והטלפונים שלו לא יוכלו יותר לעבוד על המערכות.', ok: 'מחיקה', danger: true }))) return;
-    try { await api('clients/' + x.id, { method: 'DELETE' }); d.close(); toast('נמחק'); viewSystems().catch(fail); } catch (e) { fail(e); }
-  };
-}
 
 // ------------------------------------------------------------------ setup
 // Yemot's built-in hold-music names (any system), and the system's own default.

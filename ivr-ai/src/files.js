@@ -3,7 +3,7 @@
 //
 // Systems are connected in the admin page with their token (kept as given, by the admin's choice) and linked
 // to e-mail addresses and phones: mail from a linked address, or a call from a linked phone, works on that system.
-import { all, first, nowSec, run } from './data.js';
+import { all, first, listOf, moveClients, nowSec, phoneOfEmail, run } from './data.js';
 import { base64, download, remove, upload, yemotToken } from './yemot.js';
 import { findPhrase, makeMusic } from './gemini.js';
 import { geminiKey, getConfig } from './data.js';
@@ -14,23 +14,22 @@ const API = 'https://www.call2all.co.il/ym/api/';
 
 // ------------------------------------------------------------------ systems
 export const listSystems = (env) => all(env, `SELECT * FROM ai_systems ORDER BY name`);
-const listOf = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
-
-/** The first time: the e-mails and phones set on systems become a client of each system. */
-export async function migrateClients(env) {
-  if ((await first(env, `SELECT COUNT(*) AS n FROM ai_clients`)).n) return;
-  for (const s of await listSystems(env)) {
-    if (!s.emails && !s.phones) continue;
-    await run(env, `INSERT INTO ai_clients (name, system_id, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, s.name, s.id, s.emails || '', s.phones || '', nowSec(), nowSec());
-  }
-}
 
 /** A client's systems: system_ids ("1, 3"), else its first system. */
 export const clientSystemIds = (c) => [...new Set(String(c.system_ids || c.system_id || '').split(/[\s,]+/).map(Number).filter(Boolean))];
 
-/** The systems of the client an e-mail address or a phone belongs to ([] when none); each has .client. */
+/** The systems of the client (phone) an e-mail address or a phone belongs to ([] when none); each has .client. */
 export async function systemsFor(env, { email, phone }) {
-  await migrateClients(env);
+  await moveClients(env);
+  const row = phone ? await first(env, `SELECT * FROM ai_phones WHERE phone = ?`, String(phone)) : email ? await phoneOfEmail(env, email) : null;
+  if (row && clientSystemIds(row).length) {
+    const out = [];
+    for (const id of clientSystemIds(row)) {
+      const s = await first(env, `SELECT * FROM ai_systems WHERE id = ?`, id);
+      if (s) out.push({ ...s, client: { id: null, name: row.name || row.phone, phone: row.phone } });
+    }
+    return out;
+  }
   for (const c of await all(env, `SELECT * FROM ai_clients ORDER BY id`)) {
     const hit = (email && listOf(c.emails).includes(String(email).toLowerCase())) || (phone && listOf(c.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone)));
     if (!hit) continue;

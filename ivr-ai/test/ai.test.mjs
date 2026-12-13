@@ -755,8 +755,13 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   const token = await loginToken(env);
   const y = fakeYemot();
   const save = (body) => handleAdmin(new Request('https://x/api/systems', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, 'systems', { fetchImpl: y.fetchImpl });
-  assert.equal((await save({ name: 'המערכת', token: '0770000000:pw', emails: 'Me@Example.com', phones: '050-777-1111' })).status, 201);
-  assert.equal((await save({ name: 'x', token: '0770000000:pw', emails: 'not-an-email' })).status, 400);
+  const saved = await save({ name: 'המערכת', token: '0770000000:pw' });
+  assert.equal(saved.status, 201);
+  const sid = (await saved.json()).id;
+  // the client (phones tab): its phone, e-mails and systems
+  assert.equal((await admin(env, 'PUT', 'phones/0507771111', { system_ids: [sid], emails: 'Me@Example.com' }, token)).status, 200);
+  assert.equal((await admin(env, 'PUT', 'phones/0507772222', { emails: 'not-an-email' }, token)).status, 400);
+  assert.equal((await admin(env, 'PUT', 'phones/0507772222', { emails: 'me@example.com' }, token)).status, 400); // one client only
   await putSetting(env, 'yemot_token', '0770000000:pw'); // the AI line's own system keeps the drafts
   const { handleEmail } = await import('../src/email.js');
   const steps = [
@@ -808,7 +813,8 @@ test('audio jobs by phone: a linked phone gets the file tools for its system; ot
   const { env } = await setup();
   const y = fakeYemot();
   await putSetting(env, 'yemot_token', '0770000000:pw');
-  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '0507771111', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, system_ids, created_at, updated_at) VALUES ('0507771111', '1', 1, 1)`).run();
   const { systemFor } = await import('../src/files.js');
   const system = await systemFor(env, { phone: '0507771111' });
   assert.equal(system.name, 'בית');
@@ -832,7 +838,8 @@ test('record now: the caller records to # , the take is kept, then uploaded and 
   const { env, key } = await setup();
   await putSetting(env, 'yemot_token', '0770000000:pw');
   await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', takeMaxSec: 600 }));
-  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '0507771111', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, emails, phones, created_at, updated_at) VALUES ('בית', '0770000000:pw', '', '', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, system_ids, created_at, updated_at) VALUES ('0507771111', '1', 1, 1)`).run();
   const y = fakeYemot();
   const steps = [];
   const asked = [];
@@ -1086,11 +1093,16 @@ test('admin: clients with several systems, system rules, and drafts published or
   const s2 = (await req('POST', 'systems', { name: 'ב', token: 'bbbb:pw1' })).data.id;
   const systems = (await req('GET', 'systems')).data;
   assert.deepEqual(JSON.parse(systems.find((x) => x.id === s1).rules), { allow: ['/', '3'], deny: ['/M1000'], overwrite: 'ask', systemMessages: true });
-  assert.equal((await req('POST', 'clients', { name: 'משה', system_ids: [s1, s2], emails: 'moshe@example.com', phones: '0501112222' })).status, 201);
-  assert.equal((await req('POST', 'clients', { name: 'אחר', system_ids: [s1], phones: '050-111-2222' })).status, 400); // a phone of one client only
-  assert.equal((await req('POST', 'clients', { name: 'בלי מערכת', system_ids: [] })).status, 400);
-  const clients = (await req('GET', 'clients')).data;
-  assert.deepEqual(clients[0].systems, ['א', 'ב']);
+  assert.equal((await req('PUT', 'phones/0501112222', { name: 'משה', system_ids: [s1, s2], emails: 'moshe@example.com' })).status, 200);
+  assert.equal((await req('PUT', 'phones/0501113333', { name: 'אחר', emails: 'Moshe@example.com' })).status, 400); // an e-mail of one client only
+  assert.equal((await req('PUT', 'phones/0501113333', { name: 'אחר', system_ids: [999] })).status, 400);
+  const client = (await req('GET', 'phones/0501112222')).data;
+  assert.deepEqual(client.system_ids, [s1, s2]);
+  assert.equal(client.emails, 'moshe@example.com');
+  // saving without systems/e-mails (an older page) keeps them
+  await req('PUT', 'phones/0501112222', { name: 'משה' });
+  assert.deepEqual((await req('GET', 'phones/0501112222')).data.system_ids, [s1, s2]);
+  assert.equal((await req('GET', 'clients')).status, 404); // no separate clients any more
   // a draft by phone, then from the page: blocked by asking for overwrite confirmation, then published
   const { systemsFor } = await import('../src/files.js');
   const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0501112222', systems: await systemsFor(env, { phone: '0501112222' }), fetchImpl: y.fetchImpl });
@@ -1123,7 +1135,12 @@ test('a client\u2019s instructions and topics limit: for the client\u2019s phone
   assert.match(er.instructions, /קרא לו רבי/);
   // a phone setting wins over the client
   const token = await loginToken(env);
-  await admin(env, 'PUT', 'phones/0503030303', { topics: 'רק שלוחה 3' }, token);
+  const moved = (await admin(env, 'GET', 'phones/0503030303', null, token)).data; // the client moved into its phone
+  assert.equal(moved.name, 'לקוח');
+  assert.equal(moved.emails, 'c@example.com');
+  assert.deepEqual(moved.system_ids, [1]);
+  assert.equal((await env.DB.prepare(`SELECT COUNT(*) AS n FROM ai_clients`).first()).n, 0);
+  await admin(env, 'PUT', 'phones/0503030303', { name: moved.name, topics: 'רק שלוחה 3', instructions: moved.instructions }, token);
   assert.equal((await rulesOf(env, cfg, '0503030303')).topics, 'רק שלוחה 3');
   // e-mail: an answer outside the topics is replaced
   const { handleEmail } = await import('../src/email.js');
@@ -1135,7 +1152,8 @@ test('a client\u2019s instructions and topics limit: for the client\u2019s phone
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'מזג האוויר נאה.' }] } }] }));
   };
   await handleEmail(env, { from: 'c@example.com', subject: 'שאלה', text: 'מה מזג האוויר?', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
-  assert.match(replies[0].html, /אני יכול לעזור רק בנושאים האלה: ימות המשיח/);
+  assert.match(replies[0].html, /אני יכול לעזור רק בנושאים האלה: רק שלוחה 3/); // the e-mails follow the client's (phone's) settings
+  assert.match(replies[0].html, /לקוח/);
   assert.doesNotMatch(replies[0].html, /מזג האוויר נאה/);
 });
 
@@ -1174,7 +1192,7 @@ test('questions about the service under a topics limit: allowed by default, bloc
   assert.match(r, /^read=t-אני יכול לעזור רק בנושאים האלה/); // blocked: the guard decided
   assert.match(guard[0], /שאלות על השירות עצמו \(כמה שאלות נותרו, המכסה וכו׳\) אסורות/);
   // the general setting off, the client back to "as the general": blocked too
-  await env.DB.prepare(`UPDATE ai_clients SET allow_service = NULL`).run();
+  await env.DB.prepare(`UPDATE ai_phones SET allow_service = NULL`).run();
   await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', allowService: false }));
   assert.match(await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'y', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-אני יכול לעזור רק/);
   // and back on: allowed without the guard
@@ -1182,4 +1200,27 @@ test('questions about the service under a topics limit: allowed by default, bloc
   guard.length = 0;
   assert.match(await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'z', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-נשארו לך 9 שאלות/);
   assert.equal(guard.length, 0);
+});
+
+test('per phone (phones and permissions): its own "say how many are left" and "service questions", over the client and the general', async () => {
+  const { env, key } = await setup();
+  const token = await loginToken(env);
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', sayRemaining: true }));
+  await admin(env, 'PUT', 'phones/0508181818', { say_remaining: false, allow_service: false, topics: 'ימות המשיח' }, token);
+  const p = (await admin(env, 'GET', 'phones/0508181818', null, token)).data;
+  assert.equal(p.say_remaining, 0);
+  assert.equal(p.eff_say_remaining, false);
+  assert.doesNotMatch(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'a' }), /נותרו/);
+  // service questions blocked for this phone: the guard decides
+  const guard = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    if (/שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')) { guard.push(1); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"on_topic": false}' }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'נשארו 9.' }] } }] }));
+  };
+  assert.match(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'b', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-אני יכול לעזור רק/);
+  assert.equal(guard.length, 1);
+  // back to "as the general": the general yes applies
+  await admin(env, 'PUT', 'phones/0508181818', { say_remaining: null, allow_service: null, topics: 'ימות המשיח' }, token);
+  assert.match(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'c' }), /נותרו/);
 });
