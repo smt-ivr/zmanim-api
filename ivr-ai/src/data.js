@@ -372,7 +372,7 @@ export async function moveClients(env) {
       const emails = [...new Set([...listOf(r?.emails), ...(i === 0 ? listOf(c.emails) : [])])].join(', ');
       let instr = r?.instructions || '', mode = r?.instr_mode || 'add';
       if (c.instructions && !(instr && mode === 'replace')) { instr = [c.instructions, instr].filter(Boolean).join('\n\n'); mode = c.instr_mode === 'replace' ? 'replace' : mode; }
-      const vals = [own(r?.name) ? r.name : c.name || '', own(r?.system_ids) ? r.system_ids : sys, emails, instr, mode,
+      const vals = [own(r?.name) ? r.name : c.name || '', [...new Set(`${r?.system_ids || ''},${sys}`.split(/[\s,]+/).map(Number).filter(Boolean))].join(', '), emails, instr, mode,
         own(r?.topics) ? r.topics : c.topics || '', r?.say_remaining ?? c.say_remaining ?? null, r?.allow_service ?? c.allow_service ?? null, t];
       if (r) await run(env, `UPDATE ai_phones SET name = ?, system_ids = ?, emails = ?, instructions = ?, instr_mode = ?, topics = ?, say_remaining = ?, allow_service = ?, updated_at = ? WHERE phone = ?`, ...vals, p);
       else await run(env, `INSERT INTO ai_phones (name, system_ids, emails, instructions, instr_mode, topics, say_remaining, allow_service, updated_at, phone, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...vals, p, t);

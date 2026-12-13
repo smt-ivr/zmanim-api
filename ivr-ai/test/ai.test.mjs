@@ -1224,3 +1224,16 @@ test('per phone (phones and permissions): its own "say how many are left" and "s
   await admin(env, 'PUT', 'phones/0508181818', { say_remaining: null, allow_service: null, topics: 'ימות המשיח' }, token);
   assert.match(await call(env, { key, ApiPhone: '0508181818', ApiCallId: 'c' }), /נותרו/);
 });
+
+test('moving the old clients: two of them on the same phone give it both systems; the phone keeps its own name', async () => {
+  const { env } = await setup();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('א', 'a:pw', 1, 1), ('ב', 'b:pw', 1, 1), ('ג', 'c:pw', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, name, created_at, updated_at) VALUES ('0509990000', 'ראובן', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_clients (name, system_id, emails, phones, created_at, updated_at) VALUES ('א', 1, 'r@example.com', '0509990000', 1, 1), ('ג', 3, 'r@example.com', '0509990000', 1, 1)`).run();
+  const { systemsFor } = await import('../src/files.js');
+  assert.deepEqual((await systemsFor(env, { phone: '0509990000' })).map((s) => s.name), ['א', 'ג']);
+  assert.deepEqual((await systemsFor(env, { email: 'r@example.com' })).map((s) => s.name), ['א', 'ג']);
+  const row = await env.DB.prepare(`SELECT * FROM ai_phones WHERE phone = '0509990000'`).first();
+  assert.equal(row.name, 'ראובן');
+  assert.equal(row.emails, 'r@example.com');
+});
