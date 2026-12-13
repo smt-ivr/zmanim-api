@@ -155,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -314,9 +314,10 @@ export const getPhone = (env, phone) => first(env, `SELECT * FROM ai_phones WHER
  * The rules that apply to a phone: its own settings, else its group's, else the general settings.
  * With a shared group limit (and no limit of the phone's own) the whole group is counted together.
  */
-export function rulesFor(cfg, row, phone = row?.phone, group = null) {
+export function rulesFor(cfg, row, phone = row?.phone, group = null, client = null) {
   const r = row || {};
   const g = group || {};
+  const k = client || {};
   const admin = !!phone && cfg.adminPhones.includes(phone);
   const status = r.status && r.status !== 'default' ? r.status : g.status || 'default';
   const allowed = status === 'blocked' ? false : cfg.access === 'all' ? true : status === 'allowed';
@@ -339,8 +340,9 @@ export function rulesFor(cfg, row, phone = row?.phone, group = null) {
     sharedQ,
     sharedMusic: !!g.shared && r.music_per_day == null && !admin,
     resetAt: (sharedQ ? g.reset_at : r.reset_at) || 0,
-    instructions: layer(layer(cfg.instructions, g.instructions, g.instr_mode), r.instructions, r.instr_mode),
-    topics: admin ? '' : String(r.topics || g.topics || cfg.topics || '').trim(), // the admin is never limited
+    instructions: layer(layer(layer(cfg.instructions, g.instructions, g.instr_mode), k.instructions, k.instr_mode), r.instructions, r.instr_mode),
+    topics: admin ? '' : String(r.topics || k.topics || g.topics || cfg.topics || '').trim(), // the admin is never limited
+    clientName: k.name || '',
   };
 }
 
@@ -349,7 +351,20 @@ export const getGroup = (env, id) => (id ? first(env, `SELECT * FROM ai_groups W
 /** The rules of a phone, with its row and group loaded. */
 export async function rulesOf(env, cfg, phone) {
   const row = phone ? await getPhone(env, phone) : null;
-  return rulesFor(cfg, row, phone, row?.group_id ? await getGroup(env, row.group_id) : null);
+  return rulesFor(cfg, row, phone, row?.group_id ? await getGroup(env, row.group_id) : null, phone ? await clientOf(env, { phone }) : null);
+}
+
+/** The client a phone or an e-mail address belongs to (null when none). */
+export async function clientOf(env, { phone, email }) {
+  const list = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  let rows;
+  try { rows = await all(env, `SELECT * FROM ai_clients ORDER BY id`); } catch { return null; }
+  return rows.find((c) => (phone && list(c.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone))) || (email && list(c.emails).includes(String(email).toLowerCase()))) || null;
+}
+
+/** The rules of an e-mail sender: the general settings, then their client's. */
+export async function rulesOfEmail(env, cfg, email) {
+  return rulesFor(cfg, null, null, null, await clientOf(env, { email }));
 }
 
 /** The phones a count covers: the whole group when shared, else the phone itself. SQL + params. */

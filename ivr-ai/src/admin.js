@@ -79,11 +79,12 @@ async function saveClient(env, id, b) {
     if (taken) throw new HttpError(400, `${taken} כבר משויך ללקוח ${c.name}`);
   }
   const t = nowSec();
+  const instructions = String(b.instructions ?? '').trim().slice(0, 8000), mode = b.instr_mode === 'replace' ? 'replace' : 'add', topics = String(b.topics ?? '').trim().slice(0, 1000);
   if (id) {
-    await run(env, `UPDATE ai_clients SET name = ?, system_id = ?, system_ids = ?, emails = ?, phones = ?, updated_at = ? WHERE id = ?`, name, ids[0], ids.join(', '), emails, phones, t, id);
+    await run(env, `UPDATE ai_clients SET name = ?, system_id = ?, system_ids = ?, emails = ?, phones = ?, instructions = ?, instr_mode = ?, topics = ?, updated_at = ? WHERE id = ?`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, t, id);
     return { id };
   }
-  const res = await run(env, `INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, name, ids[0], ids.join(', '), emails, phones, t, t);
+  const res = await run(env, `INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, instructions, instr_mode, topics, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, t, t);
   return { id: res.meta.last_row_id };
 }
 
