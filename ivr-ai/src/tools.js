@@ -9,6 +9,7 @@ import { cleanFolder, isLong, logFailedJob, playableFile, recentJobs, runJob } f
 import { blockedBy, discardDrafts, draftForPlay, existing, folderInfo, fullPath, pendingDrafts, publishDrafts, rulesOfSystem } from './drafts.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
+import { forgetConversation, listConversations, resumeConversation } from './memory.js';
 import { all, first, getConfig, getGroup, getPhone, normalizePhone, nowSec, rulesOf, run, saveConfig, todayStart, usedQuestions } from './data.js';
 
 // ------------------------------------------------------------------ admin: the line's settings by voice
@@ -321,6 +322,8 @@ export const CALL_NOTE = [
   'read_url: קריאת דף אינטרנט ציבורי בכתובת שהמתקשר אמר (למשל "תיכנס ל-ynet ותגיד מה הכותרות"). כתובת שנאמרה במילים המר לכתובת רגילה.',
   'web_search: חיפוש ברשת. השתמש בו בכל שאלה שצריך בשבילה מידע עדכני או מידע שאינך בטוח בו: מזג אוויר ותחזית, חדשות, זמנים, שעות פתיחה, מחירים, תוצאות, אירועים, כתובות וטלפונים של עסקים. אל תאמר שאין לך גישה לאינטרנט.',
   'end_call: ניתוק השיחה. כשהמתקשר מבקש לסיים, לנתק או נפרד, כתוב משפט פרידה קצר והפעל את הכלי.',
+  'כל חיוג הוא שיחה חדשה, ואינך זוכר שיחות קודמות. רק כשהמתקשר מבקש במפורש לחזור לשיחה קודמת ("תמשיך מאיפה שהפסקנו", "תיזכר בשיחה האחרונה", "השיחה מיום ראשון", "מה דיברנו על..."): resume_conversation עם which=last לשיחה האחרונה, או list_conversations (אפשר לפי תאריך) ואז resume_conversation עם id. אחרי זה המשך מאותו נושא בטבעיות, ואמור בקצרה על מה דיברתם.',
+  'forget_conversation: כשהמתקשר מבקש למחוק שיחה ("תמחק את השיחה הזאת" = הנוכחית; "תמחק את השיחה הקודמת" = last; או id מהרשימה). אחרי המחיקה אין לך גישה אליה יותר, ואל תחזור על מה שנאמר בה.',
   'new_conversation: התחלת שיחה חדשה מההתחלה (בלי הזיכרון של השיחה הזו). כשהמתקשר מבקש להתחיל מחדש, שיחה חדשה או נושא חדש, אמור משפט קצר והפעל את הכלי.',
   'list_my_files ו-play_file: המוזיקה שנוצרה למתקשר (ולמנהל גם הקלטות השאלות). כשהוא מבקש לשמוע משהו, מצא אותו ברשימה והפעל play_file. הקובץ יושמע מיד אחרי התשובה שלך, אז כתוב רק משפט קצר כמו "הנה השיר". מתקשר רגיל לא יכול לשמוע הקלטות, רק מוזיקה.',
   'create_music: יצירת קטע מוזיקה לפי בקשה, אפשר גם עם מילים. השירה בקול גבר, אלא אם המתקשר ביקש במפורש זמרת (singer: female). אם המתקשר רוצה שיר ולא אמר מילים, כתוב לו מילים קצרות בעצמך. היצירה לוקחת בערך דקה, ואחר כך אפשר לשמוע את הקטע עם play_file, גם בשיחה אחרת.',
@@ -331,6 +334,9 @@ const CALL_DECLARATIONS = [
   { name: 'web_search', description: 'חיפוש מידע עדכני ברשת (Google). מחזיר את העובדות שנמצאו.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING', description: 'מה לחפש, כולל מקום ותאריך כשצריך' } }, required: ['query'] } },
   { name: 'end_call', description: 'ניתוק השיחה אחרי התשובה הנוכחית (שתכלול משפט פרידה).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'new_conversation', description: 'התחלת שיחה חדשה מההתחלה אחרי התשובה הנוכחית.', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'list_conversations', description: 'השיחות הקודמות של המתקשר (רק כשביקש במפורש לחזור לשיחה קודמת): מזהה, מתי, כמה שאלות, השאלה הראשונה והאחרונה.', parameters: { type: 'OBJECT', properties: { date: { type: 'STRING', description: 'רק מתאריך מסוים, בפורמט YYYY-MM-DD (לפי התאריך של היום שבהנחיות)' } } } },
+  { name: 'resume_conversation', description: 'המשך שיחה קודמת: מחזיר מה נאמר בה, וממשיכים ממנה. which=last לשיחה האחרונה, או id מהרשימה.', parameters: { type: 'OBJECT', properties: { which: { type: 'STRING', enum: ['last'] }, id: { type: 'NUMBER' } } } },
+  { name: 'forget_conversation', description: 'מחיקת שיחה מהזיכרון לבקשת המתקשר: current (השיחה הזו), last (הקודמת), או id מהרשימה.', parameters: { type: 'OBJECT', properties: { which: { type: 'STRING', enum: ['current', 'last'] }, id: { type: 'NUMBER' } } } },
   { name: 'list_my_files', description: 'קטעי המוזיקה שנוצרו למתקשר. למנהל גם הקלטות השאלות, וגם של טלפון אחר (בשדה phone).', parameters: { type: 'OBJECT', properties: { phone: { type: 'STRING', description: 'רק למנהל: מספר או שם של משתמש אחר' } } } },
   { name: 'play_file', description: 'השמעת קובץ למתקשר מיד אחרי התשובה, לפי המזהה: מוזיקה, take (הקלטה שהמתקשר הקליט בשיחה), או הקלטת שאלה (רק למנהל).', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['recording', 'music', 'take', 'ext', 'draft'] }, id: { type: 'INTEGER', description: 'לסוגים recording, music, take ו-draft' }, path: { type: 'STRING', description: 'לסוג ext: שלוחה/קובץ במערכת, למשל 3/000' }, system: { type: 'STRING', description: 'לסוג ext: שם המערכת, כשיש כמה' } }, required: ['type'] } },
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
@@ -374,15 +380,15 @@ const BROWSE_DECLARATION = {
   },
 };
 
-export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, system = null, systems = null, limited = false, fetchImpl = fetch }) {
+export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, conv = null, system = null, systems = null, limited = false, fetchImpl = fetch }) {
   systems = systems || (system ? [system] : []);
   const files = systems.length ? fileTools(env, { systems, admin, phone, via: 'phone', who: phone, ctx, fetchImpl }) : null;
-  const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [] };
+  const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [], memory: false, forgotCurrent: false };
   // limited to topics: no web search, browsing or music (the tools that lead elsewhere)
   const canBrowse = !limited && !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
-  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
+  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (conv || !/_conversation/.test(d.name) || d.name === 'new_conversation') && (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
   return {
     state,
     declarations,
@@ -424,6 +430,15 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
       }
       if (name === 'end_call') { state.hangup = true; return { done: true }; }
       if (name === 'new_conversation') { state.newConversation = true; return { done: true }; }
+      if (['list_conversations', 'resume_conversation', 'forget_conversation'].includes(name)) {
+        if (!conv) throw new Error('אין גישה לשיחות קודמות כאן');
+        state.memory = true;
+        if (name === 'list_conversations') { const list = await listConversations(env, phone, conv, args); return list.length ? { conversations: list } : { conversations: [], note: 'אין שיחות קודמות' + (args.date ? ' בתאריך הזה' : '') }; }
+        if (name === 'resume_conversation') return resumeConversation(env, phone, conv, args);
+        const r = await forgetConversation(env, phone, conv, args);
+        if (r.conversation === 'הנוכחית') state.forgotCurrent = true;
+        return r;
+      }
       if (name === 'list_my_files') {
         if (args.phone && !admin) {
           // a regular caller hears only their own files; say so plainly, so the AI does not present them as someone else's
