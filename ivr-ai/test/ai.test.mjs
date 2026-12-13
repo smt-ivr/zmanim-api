@@ -1158,3 +1158,28 @@ test('a client: its own "say how many questions are left"; questions about the s
   assert.match(await call(env, { key, ApiPhone: '0506161616', ApiCallId: 'd', q1: 'כמה שאלות נשארו לי היום?' }, f), /^read=t-נשארו לך 9 שאלות/);
   assert.ok(!bodies.some((b) => /שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')));
 });
+
+test('questions about the service under a topics limit: allowed by default, blocked when the client (or the general setting) says so', async () => {
+  const { env, key } = await setup();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'ssss:pw1', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, topics, allow_service, created_at, updated_at) VALUES ('חסום', 1, '1', '', '0507171717', 'ימות המשיח', 0, 1, 1)`).run();
+  const guard = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    const sys = b.systemInstruction?.parts?.[0]?.text || '';
+    if (/שומר נושאים/.test(sys)) { guard.push(sys); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"on_topic": false}' }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'נשארו לך 9 שאלות.' }] } }] }));
+  };
+  const r = await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'x', q1: 'כמה שאלות נשארו לי?' }, f);
+  assert.match(r, /^read=t-אני יכול לעזור רק בנושאים האלה/); // blocked: the guard decided
+  assert.match(guard[0], /שאלות על השירות עצמו \(כמה שאלות נותרו, המכסה וכו׳\) אסורות/);
+  // the general setting off, the client back to "as the general": blocked too
+  await env.DB.prepare(`UPDATE ai_clients SET allow_service = NULL`).run();
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', allowService: false }));
+  assert.match(await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'y', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-אני יכול לעזור רק/);
+  // and back on: allowed without the guard
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', allowService: true }));
+  guard.length = 0;
+  assert.match(await call(env, { key, ApiPhone: '0507171717', ApiCallId: 'z', q1: 'כמה שאלות נשארו לי?' }, f), /^read=t-נשארו לך 9 שאלות/);
+  assert.equal(guard.length, 0);
+});

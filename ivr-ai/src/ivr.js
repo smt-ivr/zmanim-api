@@ -187,10 +187,10 @@ async function onQuestion(c, { n, value }) {
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
     row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
-    if (question && rules.topics && !row.hangup && !row.newConversation && !aboutTheService(question)) {
+    if (question && rules.topics && !row.hangup && !row.newConversation && !(rules.allowService && aboutTheService(question))) {
       // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
       let ok = false;
-      try { ok = await onTopic({ key, cfg, topics: rules.topics, question, answer: r.text, fetchImpl: c.fetchImpl }); }
+      try { ok = await onTopic({ key, cfg, topics: rules.topics, question, answer: r.text, allowService: rules.allowService, fetchImpl: c.fetchImpl }); }
       catch (e) { console.error('[ivr-ai] topic guard', e?.message || e); row.answer = 'לא הצלחתי לבדוק את השאלה כרגע. נסו שוב'; row.play = null; row.record = false; }
       if (!ok && row.answer === r.text) { row.answer = offTopicText(rules.topics); row.play = null; row.record = false; row.offTopic = true; }
     }

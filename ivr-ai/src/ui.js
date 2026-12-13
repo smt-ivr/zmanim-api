@@ -664,6 +664,7 @@ async function viewRules() {
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד (לכל המתקשרים)</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="למשל: מערכות טלפוניות בימות המשיח, שלוחות, העלאה ועריכה של קבצים">' + esc(c.topics || '') + '</textarea>' +
     '<p class="hint">הגבלה טכנית: אחרי כל תשובה, מודל נפרד בודק שהשאלה והתשובה בנושאים האלה. אם לא, המתקשר שומע רק שאפשר לשאול על הנושאים האלה. גם חיפוש באינטרנט, גלישה ומוזיקה לא זמינים לו. ריק = בלי הגבלה. מנהל לא מוגבל.</p>' +
+    sw('allowService', c.allowService !== false, 'שאלות על השירות מותרות גם בהגבלת נושאים', 'כמה שאלות נותרו, המכסה, מה אפשר לשאול. ללקוח אפשר לקבוע אחרת') +
     '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI (לכל המתקשרים)</div>' +
     '<textarea name="instructions" rows="8" maxlength="8000">' + esc(c.instructions) + '</textarea>' +
     '<p class="hint">ההנחיות נשלחות ל-Gemini בכל שאלה, כהוראות מערכת. כאן קובעים על מה מותר ואסור לדבר, באיזה סגנון לענות, ומה לומר כשנשאלים על נושא אסור. לטלפון מסוים אפשר להוסיף הנחיות או להחליף אותן. ' +
@@ -680,7 +681,7 @@ async function viewRules() {
     try {
       await api('config', { method: 'PUT', body: {
         enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), adminName: f.get('adminName') || '', maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
-        instructions: f.get('instructions'), topics: f.get('topics') || '', greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
+        instructions: f.get('instructions'), topics: f.get('topics') || '', allowService: f.has('allowService'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
       } });
       toast('נשמר');
     } catch (err) { fail(err); }
@@ -886,7 +887,9 @@ function openClient(x, systems) {
       [['', 'כמו בהגדרה הכללית'], ['1', 'כן, להשמיע'], ['0', 'לא להשמיע']].map(([k, t]) => '<option value="' + k + '"' + (String(v.say_remaining ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד ללקוח</div>' +
     '<textarea name="topics" rows="2" maxlength="1000" placeholder="ריק = כמו בהגדרה הכללית. למשל: מערכות טלפוניות בימות המשיח">' + esc(v.topics || '') + '</textarea>' +
-    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. שאלות על השירות עצמו (כמה שאלות נותרו, המכסה, מה אפשר לשאול) תמיד מותרות. הגדרה של טלפון מסוים גוברת.</p>' +
+    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. שאלות על השירות עצמו (כמה שאלות נותרו, המכסה, מה אפשר לשאול) מותרות או חסומות לפי ההגדרה למטה. הגדרה של טלפון מסוים גוברת.</p>' +
+    '<label class="f">שאלות על השירות עצמו (כמה שאלות נותרו, המכסה) כשהנושאים מוגבלים<select name="allow_service">' +
+      [['', 'כמו בהגדרה הכללית'], ['1', 'מותרות'], ['0', 'חסומות']].map(([k, t]) => '<option value="' + k + '"' + (String(v.allow_service ?? '') === k ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
     '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI ללקוח (בטלפונים ובמיילים שלו)</div>' +
     '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions || '') + '</textarea>' +
     '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
@@ -896,7 +899,7 @@ function openClient(x, systems) {
   $('#csave').onclick = async () => {
     const f = new FormData($('#cfm'));
     try {
-      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode'), say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1' } });
+      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode'), say_remaining: f.get('say_remaining') === '' ? null : f.get('say_remaining') === '1', allow_service: f.get('allow_service') === '' ? null : f.get('allow_service') === '1' } });
       d.close(); toast('נשמר'); viewSystems().catch(fail);
     } catch (e) { $('#cerr').textContent = e.message; }
   };

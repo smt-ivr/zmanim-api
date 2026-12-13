@@ -58,10 +58,10 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
       functions: tools,
     });
     answer = r.text;
-    if (rules.topics && !aboutTheService(`${parsed.subject || ''} ${parsed.text || ''}`)) {
+    if (rules.topics && !(rules.allowService && aboutTheService(`${parsed.subject || ''} ${parsed.text || ''}`))) {
       // the technical topics limit, as in a call: a separate check; when it cannot tell, no answer
       let ok = false;
-      try { ok = await onTopic({ key, cfg, topics: rules.topics, question: request, answer, fetchImpl }); } catch (e) { console.error('[ivr-ai] mail topic guard', e?.message || e); }
+      try { ok = await onTopic({ key, cfg, topics: rules.topics, question: request, answer, allowService: rules.allowService, fetchImpl }); } catch (e) { console.error('[ivr-ai] mail topic guard', e?.message || e); }
       if (!ok) answer = offTopicText(rules.topics);
     }
   } catch (e) {
