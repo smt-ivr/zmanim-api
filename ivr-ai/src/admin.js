@@ -81,11 +81,12 @@ async function saveClient(env, id, b) {
   const t = nowSec();
   const instructions = String(b.instructions ?? '').trim().slice(0, 8000), mode = b.instr_mode === 'replace' ? 'replace' : 'add', topics = String(b.topics ?? '').trim().slice(0, 1000);
   const say = b.say_remaining === true ? 1 : b.say_remaining === false ? 0 : null; // null = the general setting
+  const service = b.allow_service === true ? 1 : b.allow_service === false ? 0 : null;
   if (id) {
-    await run(env, `UPDATE ai_clients SET name = ?, system_id = ?, system_ids = ?, emails = ?, phones = ?, instructions = ?, instr_mode = ?, topics = ?, say_remaining = ?, updated_at = ? WHERE id = ?`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, say, t, id);
+    await run(env, `UPDATE ai_clients SET name = ?, system_id = ?, system_ids = ?, emails = ?, phones = ?, instructions = ?, instr_mode = ?, topics = ?, say_remaining = ?, allow_service = ?, updated_at = ? WHERE id = ?`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, say, service, t, id);
     return { id };
   }
-  const res = await run(env, `INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, instructions, instr_mode, topics, say_remaining, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, say, t, t);
+  const res = await run(env, `INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, instructions, instr_mode, topics, say_remaining, allow_service, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, name, ids[0], ids.join(', '), emails, phones, instructions, mode, topics, say, service, t, t);
   return { id: res.meta.last_row_id };
 }
 

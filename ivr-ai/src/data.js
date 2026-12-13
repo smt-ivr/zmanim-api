@@ -155,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER', 'ai_clients ADD COLUMN allow_service INTEGER',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -208,6 +208,7 @@ export const DEFAULTS = {
   per: 'day',             // day | week | month | ever | 90m / 12h / 3d (rolling)
   perCall: 5,             // questions in one call
   sayRemaining: true,     // say how many questions are left at the start of a call
+  allowService: true,     // with a topics limit: questions about the service itself (how many are left …) still allowed
   instructions: DEFAULT_INSTRUCTIONS,
   model: 'gemini-3.8-flash',
   noThinking: true,       // faster answers (only models that support turning thinking off)
@@ -258,6 +259,7 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     per: perOk(String(c.per)) ? String(c.per) : base.per,
     perCall: int(c.perCall, 1, 100, base.perCall),
     sayRemaining: bool(c.sayRemaining, base.sayRemaining),
+    allowService: bool(c.allowService, base.allowService),
     instructions: text(c.instructions, 8000, base.instructions),
     model: /^[a-z0-9][a-z0-9.\-]{1,80}$/i.test(String(c.model ?? '')) ? String(c.model) : base.model,
     noThinking: bool(c.noThinking, base.noThinking),
@@ -344,6 +346,7 @@ export function rulesFor(cfg, row, phone = row?.phone, group = null, client = nu
     topics: admin ? '' : String(r.topics || k.topics || g.topics || cfg.topics || '').trim(), // the admin is never limited
     clientName: k.name || '',
     sayRemaining: k.say_remaining == null ? cfg.sayRemaining : !!k.say_remaining, // the client's own choice, else the general one
+    allowService: k.allow_service == null ? cfg.allowService : !!k.allow_service,
   };
 }
 
