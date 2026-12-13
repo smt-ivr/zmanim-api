@@ -155,7 +155,7 @@ export function init(env) {
       // columns added after the first version (each fails harmlessly when it is already there)
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
-        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER', 'ai_clients ADD COLUMN allow_service INTEGER', 'ai_phones ADD COLUMN say_remaining INTEGER', 'ai_phones ADD COLUMN allow_service INTEGER',
+        'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER', 'ai_clients ADD COLUMN allow_service INTEGER', 'ai_phones ADD COLUMN say_remaining INTEGER', 'ai_phones ADD COLUMN allow_service INTEGER', 'ai_phones ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN emails TEXT',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }
@@ -353,8 +353,45 @@ export function rulesFor(cfg, row, phone = row?.phone, group = null, client = nu
 
 export const getGroup = (env, id) => (id ? first(env, `SELECT * FROM ai_groups WHERE id = ?`, Number(id)) : null);
 
+export const listOf = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+/**
+ * Clients are the phones (the "clients" tab, once "phones and permissions"): each has its e-mails and systems.
+ * The separate clients of before move into their phones (their systems, e-mails and settings) and are removed.
+ */
+export async function moveClients(env) {
+  let rows;
+  try { rows = await all(env, `SELECT * FROM ai_clients WHERE phones != '' ORDER BY id`); } catch { return; }
+  for (const c of rows) {
+    const phones = listOf(c.phones).map(normalizePhone).filter(Boolean);
+    const sys = String(c.system_ids || c.system_id || '');
+    for (const [i, p] of phones.entries()) {
+      const r = await getPhone(env, p);
+      const t = nowSec();
+      const own = (v) => v != null && v !== '';
+      const emails = [...new Set([...listOf(r?.emails), ...(i === 0 ? listOf(c.emails) : [])])].join(', ');
+      let instr = r?.instructions || '', mode = r?.instr_mode || 'add';
+      if (c.instructions && !(instr && mode === 'replace')) { instr = [c.instructions, instr].filter(Boolean).join('\n\n'); mode = c.instr_mode === 'replace' ? 'replace' : mode; }
+      const vals = [own(r?.name) ? r.name : c.name || '', own(r?.system_ids) ? r.system_ids : sys, emails, instr, mode,
+        own(r?.topics) ? r.topics : c.topics || '', r?.say_remaining ?? c.say_remaining ?? null, r?.allow_service ?? c.allow_service ?? null, t];
+      if (r) await run(env, `UPDATE ai_phones SET name = ?, system_ids = ?, emails = ?, instructions = ?, instr_mode = ?, topics = ?, say_remaining = ?, allow_service = ?, updated_at = ? WHERE phone = ?`, ...vals, p);
+      else await run(env, `INSERT INTO ai_phones (name, system_ids, emails, instructions, instr_mode, topics, say_remaining, allow_service, updated_at, phone, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...vals, p, t);
+    }
+    if (phones.length) await run(env, `DELETE FROM ai_clients WHERE id = ?`, c.id);
+  }
+}
+
+/** The client (phone row) an e-mail address belongs to, or null. */
+export async function phoneOfEmail(env, email) {
+  const e = String(email || '').trim().toLowerCase();
+  if (!e) return null;
+  for (const r of await all(env, `SELECT * FROM ai_phones WHERE emails LIKE ?`, `%${e}%`)) if (listOf(r.emails).includes(e)) return r;
+  return null;
+}
+
 /** The rules of a phone, with its row and group loaded. */
 export async function rulesOf(env, cfg, phone) {
+  await moveClients(env);
   const row = phone ? await getPhone(env, phone) : null;
   return rulesFor(cfg, row, phone, row?.group_id ? await getGroup(env, row.group_id) : null, phone ? await clientOf(env, { phone }) : null);
 }
@@ -367,8 +404,11 @@ export async function clientOf(env, { phone, email }) {
   return rows.find((c) => (phone && list(c.phones).map((p) => p.replace(/\D/g, '')).includes(String(phone))) || (email && list(c.emails).includes(String(email).toLowerCase()))) || null;
 }
 
-/** The rules of an e-mail sender: the general settings, then their client's. */
+/** The rules of an e-mail sender: those of the client (phone) the address belongs to; else the general ones. */
 export async function rulesOfEmail(env, cfg, email) {
+  await moveClients(env);
+  const row = await phoneOfEmail(env, email);
+  if (row) return { ...(await rulesOf(env, cfg, row.phone)), admin: false, clientName: row.name || row.phone };
   return rulesFor(cfg, null, null, null, await clientOf(env, { email }));
 }
 
