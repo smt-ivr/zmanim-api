@@ -1,9 +1,9 @@
 // E-mail to the AI line's address (ai@<domain>): a mail with audio attachments and free text ("upload to
 // extension 3", "cut the first 20 seconds", "add quiet music from 9/000 …"). Only addresses linked to a
 // connected system are served; the AI reads the request, runs the jobs on that system, and answers by mail.
-import { geminiKey, getConfig } from './data.js';
-import { ask, nowText } from './gemini.js';
-import { fileTools, FILE_NOTE } from './tools.js';
+import { geminiKey, getConfig, rulesOfEmail } from './data.js';
+import { ask, nowText, offTopicText, onTopic } from './gemini.js';
+import { fileTools, FILE_NOTE, priorityNote } from './tools.js';
 import { systemsFor } from './files.js';
 import { draftAudio, pendingDrafts } from './drafts.js';
 import { base64 } from './yemot.js';
@@ -38,6 +38,7 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
     .filter((a) => a.content && (AUDIO.test(a.mimeType || '') || AUDIO_EXT.test(a.filename || '')))
     .map((a) => ({ filename: a.filename || 'audio', mime: a.mimeType || '', bytes: new Uint8Array(a.content) }));
   const cfg = await getConfig(env);
+  const rules = await rulesOfEmail(env, cfg, from); // the general instructions, then the client's
   const request = [
     `נושא: ${parsed.subject || ''}`,
     `תוכן:\n${String(parsed.text || '').slice(0, 4000)}`,
@@ -49,13 +50,20 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   const createdDrafts = [];
   const tools = fileTools(env, { systems, admin: false, phone: null, via: 'email', who: from, attachments, createdDrafts, fetchImpl });
   let answer;
+  const key = await geminiKey(env);
   try {
     const r = await ask({
-      key: await geminiKey(env), cfg: { ...cfg, maxChars: 3000, timeoutSec: 60, backupModel: '' }, question: request, fetchImpl,
-      instructions: `${nowText()}\nזו בקשה שהגיעה במייל מהלקוח "${system.client?.name || ''}". המערכות שלו: ${systems.map((x) => x.name).join(', ')}. בצע אותה בכלים, ואז כתוב תשובה קצרה למייל. טיוטה שנוצרה מצורפת למייל לשמיעה: כתוב לאן היא אמורה לעלות, אם היא תדרוס קובץ קיים, ושכדי להעלות צריך להשיב למייל באישור (ולדריסה, אישור מפורש לדריסה). אם המשתמש כבר אישר טיוטה במייל הזה, העלה אותה. אם חסר פרט (באיזו מערכת, לאיזו שלוחה), אל תנחש: כתוב מה חסר.\n\n${FILE_NOTE}`,
+      key, cfg: { ...cfg, maxChars: 3000, timeoutSec: 60, backupModel: '' }, question: request, fetchImpl,
+      instructions: `${nowText()}\nזו בקשה שהגיעה במייל מהלקוח "${system.client?.name || ''}". המערכות שלו: ${systems.map((x) => x.name).join(', ')}. בצע אותה בכלים, ואז כתוב תשובה קצרה למייל. טיוטה שנוצרה מצורפת למייל לשמיעה: כתוב לאן היא אמורה לעלות, אם היא תדרוס קובץ קיים, ושכדי להעלות צריך להשיב למייל באישור (ולדריסה, אישור מפורש לדריסה). אם המשתמש כבר אישר טיוטה במייל הזה, העלה אותה. אם חסר פרט (באיזו מערכת, לאיזו שלוחה), אל תנחש: כתוב מה חסר.\n\n${rules.instructions}\n\n${FILE_NOTE}\n\n${priorityNote([rules.instructions, rules.topics && `מותר לדבר רק על: ${rules.topics}`].filter(Boolean).join('\n'))}`,
       functions: tools,
     });
     answer = r.text;
+    if (rules.topics) {
+      // the technical topics limit, as in a call: a separate check; when it cannot tell, no answer
+      let ok = false;
+      try { ok = await onTopic({ key, cfg, topics: rules.topics, question: request, answer, fetchImpl }); } catch (e) { console.error('[ivr-ai] mail topic guard', e?.message || e); }
+      if (!ok) answer = offTopicText(rules.topics);
+    }
   } catch (e) {
     answer = `הבקשה לא בוצעה: ${e?.message || e}`;
   }

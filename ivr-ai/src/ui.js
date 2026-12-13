@@ -881,12 +881,20 @@ function openClient(x, systems) {
     '</div><p class="hint">עם יותר ממערכת אחת, ה-AI שואל באיזו מהן לטפל.</p>' +
     '<label class="f" style="margin-top:12px">מיילים (מופרדים בפסיק)<input name="emails" dir="ltr" value="' + esc(v.emails) + '" placeholder="name@example.com"></label>' +
     '<label class="f" style="margin-top:12px">טלפונים (מופרדים בפסיק)<input name="phones" dir="ltr" value="' + esc(v.phones) + '" placeholder="0501234567"></label>' +
-    '<p class="hint">כל מייל וטלפון שייך ללקוח אחד בלבד.</p><p class="err" id="cerr"></p></form>',
+    '<p class="hint">כל מייל וטלפון שייך ללקוח אחד בלבד.</p>' +
+    '<div class="section-t">' + ic('shield') + ' נושאים מותרים בלבד ללקוח</div>' +
+    '<textarea name="topics" rows="2" maxlength="1000" placeholder="ריק = כמו בהגדרה הכללית. למשל: מערכות טלפוניות בימות המשיח">' + esc(v.topics || '') + '</textarea>' +
+    '<p class="hint">הגבלה טכנית: בטלפונים של הלקוח ובמיילים שלו, כל תשובה נבדקת בנפרד, ומחוץ לנושאים לא עונים. הגדרה של טלפון מסוים גוברת.</p>' +
+    '<div class="section-t">' + ic('spark') + ' הנחיות ל-AI ללקוח (בטלפונים ובמיילים שלו)</div>' +
+    '<textarea name="instructions" rows="3" maxlength="8000">' + esc(v.instructions || '') + '</textarea>' +
+    '<div class="seg" style="margin-top:8px"><label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="add"' + (v.instr_mode !== 'replace' ? ' checked' : '') + '> בנוסף להנחיות הכלליות</label>' +
+    '<label class="row" style="padding:5px 10px;cursor:pointer"><input type="radio" name="instr_mode" value="replace"' + (v.instr_mode === 'replace' ? ' checked' : '') + '> במקום ההנחיות הכלליות</label></div>' +
+    '<p class="err" id="cerr"></p></form>',
     '<button class="btn primary" id="csave">' + ic('check') + ' שמירה</button>' + (x ? '<button class="btn danger" id="cdel">' + ic('trash') + ' מחיקת הלקוח</button>' : ''));
   $('#csave').onclick = async () => {
     const f = new FormData($('#cfm'));
     try {
-      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones') } });
+      await api(x ? 'clients/' + x.id : 'clients', { method: x ? 'PUT' : 'POST', body: { name: f.get('name'), system_ids: f.getAll('sys').map(Number), emails: f.get('emails'), phones: f.get('phones'), topics: f.get('topics') || '', instructions: f.get('instructions') || '', instr_mode: f.get('instr_mode') } });
       d.close(); toast('נשמר'); viewSystems().catch(fail);
     } catch (e) { $('#cerr').textContent = e.message; }
   };

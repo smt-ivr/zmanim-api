@@ -1108,3 +1108,33 @@ test('admin: clients with several systems, system rules, and drafts published or
   await req('PUT', `systems/${s2}`, { name: 'ב', token: 'bbbb:pw1', rules: {} });
   assert.equal((await env.DB.prepare(`SELECT emails FROM ai_systems WHERE id = ?`).bind(s2).first()).emails, 'old@example.com');
 });
+
+test('a client\u2019s instructions and topics limit: for the client\u2019s phones and e-mails; a phone setting wins', async () => {
+  const { env, key } = await setup();
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'ssss:pw1', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_clients (name, system_id, system_ids, emails, phones, instructions, instr_mode, topics, created_at, updated_at) VALUES ('לקוח', 1, '1', 'c@example.com', '0503030303', 'קרא לו רבי', 'add', 'ימות המשיח', 1, 1)`).run();
+  const { rulesOf, rulesOfEmail, getConfig } = await import('../src/data.js');
+  const cfg = await getConfig(env);
+  const pr = await rulesOf(env, cfg, '0503030303');
+  assert.match(pr.instructions, /עוזר טלפוני[\s\S]*קרא לו רבי/);
+  assert.equal(pr.topics, 'ימות המשיח');
+  const er = await rulesOfEmail(env, cfg, 'C@example.com');
+  assert.equal(er.topics, 'ימות המשיח');
+  assert.match(er.instructions, /קרא לו רבי/);
+  // a phone setting wins over the client
+  const token = await loginToken(env);
+  await admin(env, 'PUT', 'phones/0503030303', { topics: 'רק שלוחה 3' }, token);
+  assert.equal((await rulesOf(env, cfg, '0503030303')).topics, 'רק שלוחה 3');
+  // e-mail: an answer outside the topics is replaced
+  const { handleEmail } = await import('../src/email.js');
+  const replies = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    if (/שומר נושאים/.test(b.systemInstruction?.parts?.[0]?.text || '')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"on_topic": false}' }] } }] }));
+    assert.match(b.systemInstruction.parts[0].text, /קרא לו רבי/); // the client's instructions reach the e-mail answer
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'מזג האוויר נאה.' }] } }] }));
+  };
+  await handleEmail(env, { from: 'c@example.com', subject: 'שאלה', text: 'מה מזג האוויר?', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  assert.match(replies[0].html, /אני יכול לעזור רק בנושאים האלה: ימות המשיח/);
+  assert.doesNotMatch(replies[0].html, /מזג האוויר נאה/);
+});
