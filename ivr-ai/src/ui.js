@@ -326,6 +326,7 @@ function renderLogin(msg = '') {
 const TABS = [
   ['home', 'סקירה', 'home'],
   ['messages', 'שיחות', 'chat'],
+  ['reports', 'פניות', 'alert'],
   ['phones', 'לקוחות', 'users'],
   ['groups', 'קבוצות', 'shield'],
   ['rules', 'הגבלות והנחיות', 'shield'],
@@ -356,14 +357,14 @@ function showTab(tab) {
   state.tab = tab; store.set('ai_tab', tab);
   $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
-  ({ home: viewHome, messages: viewMessages, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
+  ({ home: viewHome, messages: viewMessages, reports: viewReports, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
 }
 
 const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</span>' + (name ? ' <span class="muted small">' + esc(name) + '</span>' : '');
 function msgItem(m, { del = false } = {}) {
   return '<div class="msg"><div class="msg-h">' + ic('phone', ' style="width:14px;height:14px"') + '<button class="link" data-phone="' + esc(m.phone) + '">' + phoneLabel(m.phone, m.name) + '</button>' +
     '<span>' + fmtDate(m.at) + '</span>' + (m.ms ? '<span class="chip">' + (m.ms / 1000).toFixed(1) + ' שנ׳</span>' : '') +
-    (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + (m.hidden ? '<span class="chip warn" title="המתקשר ביקש למחוק את השיחה: ה-AI לא ניגש אליה יותר">נמחקה מהזיכרון</span>' : '') + '<span class="grow"></span>' +
+    (m.status === 'error' ? '<span class="chip danger">תקלה</span>' : '') + (String(m.call_id || '').startsWith('mail:') ? '<span class="chip">מייל</span>' : '') + (m.hidden ? '<span class="chip warn" title="המתקשר ביקש למחוק את השיחה: ה-AI לא ניגש אליה יותר">נמחקה מהזיכרון</span>' : '') + '<span class="grow"></span>' +
     (m.speaker ? '<span class="chip">' + esc(m.speaker) + '</span>' : '') +
     (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '" title="השמעת ההקלטה">' + ic('send') + ' הקלטה</button>' : '') +
     (del ? '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button>' : '') + '</div>' +
@@ -577,6 +578,31 @@ async function openPhone(phone) {
 }
 
 // ------------------------------------------------------------------ groups
+const KIND = { request: ['בקשה', 'accent'], missing: ['יכולת חסרה', 'gold'], bug: ['תקלה', 'danger'] };
+async function viewReports() {
+  const filter = state.rfilter || 'open';
+  const rows = await api('reports?status=' + filter);
+  const main = $('#main');
+  main.innerHTML = '<div class="note-box info">' + ic('info') + '<div>כאן מה שמשתמשים ביקשו להעביר אליך ("תגיד לשימי…"), ומה שה-AI מצא שחסר או נכשל. כל פנייה נשלחת גם למייל של טלפון המנהל (בלשונית לקוחות). אפשר לשאול גם בטלפון: "השאירו לי משהו?".</div></div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('alert') + ' פניות</h3><div class="seg">' + [['open', 'פתוחות'], ['done', 'טופלו'], ['all', 'הכל']].map(([k, t]) => '<button class="' + (filter === k ? 'on' : '') + '" data-rf="' + k + '">' + t + '</button>').join('') + '</div></div>' +
+    (rows.length ? rows.map((r) => '<div class="msg"><div class="msg-h"><span class="chip ' + (KIND[r.kind] || ['', ''])[1] + '">' + (KIND[r.kind] || [r.kind])[0] + '</span>' +
+      (r.phone ? '<button class="link" data-phone="' + esc(r.phone) + '">' + phoneLabel(r.phone, r.name) + '</button>' : '') + '<span>' + fmtDate(r.at) + '</span><span class="chip">' + (r.via === 'email' ? 'מייל' : 'טלפון') + '</span>' +
+      (r.status === 'done' ? '<span class="chip ok">טופל</span>' : '') + '<span class="grow"></span>' +
+      (r.status === 'open' ? '<button class="btn sm" data-rdone="' + r.id + '">' + ic('check') + ' טופל</button>' : '') +
+      '<button class="btn ghost icon sm" data-rdel="' + r.id + '" title="מחיקה">' + ic('trash') + '</button></div>' +
+      '<div class="msg-q">' + esc(r.subject) + '</div><div class="msg-a" style="white-space:pre-wrap">' + esc(r.details) + '</div>' +
+      (r.context ? '<details style="margin-top:6px"><summary class="muted small">מהשיחה</summary><div class="small" style="white-space:pre-wrap">' + esc(r.context) + '</div></details>' : '') +
+      (r.note ? '<div class="muted small">הערה: ' + esc(r.note) + '</div>' : '') + '</div>').join('')
+      : '<div class="empty">' + ic('alert') + (filter === 'open' ? 'אין פניות פתוחות' : 'אין פניות') + '</div>') + '</div>';
+  $$('[data-rf]', main).forEach((b) => { b.onclick = () => { state.rfilter = b.dataset.rf; viewReports().catch(fail); }; });
+  $$('[data-rdone]', main).forEach((b) => { b.onclick = async () => { try { await api('reports/' + b.dataset.rdone + '/done', { method: 'POST', body: {} }); toast('סומן כטופל'); viewReports().catch(fail); } catch (e) { fail(e); } }; });
+  $$('[data-rdel]', main).forEach((b) => { b.onclick = async () => {
+    if (!(await ask({ title: 'מחיקת הפנייה', text: 'הפנייה תימחק לגמרי.', ok: 'מחיקה', danger: true }))) return;
+    try { await api('reports/' + b.dataset.rdel, { method: 'DELETE' }); toast('נמחק'); viewReports().catch(fail); } catch (e) { fail(e); }
+  }; });
+  $$('[data-phone]', main).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
+}
+
 async function viewGroups() {
   const [groups, { config: cfg }] = await Promise.all([api('groups'), api('config')]);
   const main = $('#main');
