@@ -198,13 +198,24 @@ function stripBase(env, url) {
 }
 
 // The AI line moved to its own project (smti.uk/ai, repository smt-ivr/ai). Its old address keeps working:
-// the phone line and the API are passed on as they are (Yemot does not follow redirects), the page redirects.
+// the phone line and the API are passed on as they are (Yemot does not follow redirects); the page says it moved,
+// with a link to the new address.
 const AI_HOME = 'https://smti.uk/ai';
 async function movedAi(request, sub, url) {
   const target = `${AI_HOME}${sub || '/'}${url.search}`;
   if (sub === '/talk' || sub.startsWith('/api/')) return fetch(new Request(target, request));
-  return Response.redirect(target, 301);
+  return new Response(MOVED_PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
 }
+const MOVED_PAGE = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>שיחה עם AI עבר לכתובת חדשה</title>
+<style>:root{--bg:#eef4f5;--card:#fff;--ink:#13232a;--muted:#5f7880;--accent:#0f7a8a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1220;--card:#171b2e;--ink:#e8eaf3;--muted:#8f97b0;--accent:#4fd1e0}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Segoe UI","Noto Sans Hebrew",Arial,sans-serif;padding:16px;box-sizing:border-box}
+.c{background:var(--card);border-radius:18px;padding:32px 28px;max-width:440px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.08)}
+h1{font-size:22px;margin:0 0 8px}p{color:var(--muted);margin:0 0 22px}code{direction:ltr;display:inline-block}
+a{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:12px 26px;border-radius:12px;font-weight:700}</style></head>
+<body><div class="c"><h1>&#10022; שיחה עם AI עבר לכתובת חדשה</h1><p>ממשק הניהול נמצא עכשיו ב-<code>smti.uk/ai</code>. כדאי לעדכן את הסימניה.</p>
+<a href="${AI_HOME}/">מעבר לכתובת החדשה</a></div></body></html>`;
 
 export default {
   async fetch(request, env, ctx) {
