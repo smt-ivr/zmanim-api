@@ -12,6 +12,8 @@ import { closeBrowser } from './browser.js';
 import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
 import { pendingDrafts } from './drafts.js';
 import { convKey, historyOf } from './memory.js';
+import { listReports } from './reports.js';
+import { listOf } from './data.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
 
@@ -174,7 +176,7 @@ async function onQuestion(c, { n, value }) {
   const path = `${REC_FOLDER}/${recName(callId, n)}.wav`;
   const token = record || cfg.voice === 'gemini' ? await yemotToken(env) : null;
   const key = await geminiKey(env);
-  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, conv, systems: c.systems, limited: !!rules.topics, fetchImpl: c.fetchImpl });
+  const fns = callFunctions(env, { cfg, key, admin: rules.admin, phone: c.phone, ctx: c.ctx, callId, conv, history, emails: listOf((await getPhone(env, c.phone))?.emails), name: (await getPhone(env, c.phone))?.name || '', systems: c.systems, limited: !!rules.topics, fetchImpl: c.fetchImpl });
   if (cfg.voice === 'gemini' && token && n > 1) await remove(token, `${answerPath(callId, n - 1)}.wav`, c.fetchImpl); // already played
   let row;
   try {
@@ -186,7 +188,7 @@ async function onQuestion(c, { n, value }) {
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, memory: fns.state.memory, hidden: fns.state.forgotCurrent, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, memory: fns.state.memory || fns.state.reported, hidden: fns.state.forgotCurrent, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
     if (question && rules.topics && !row.hangup && !row.newConversation && !row.memory && !(rules.allowService && aboutTheService(question))) {
       // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
       let ok = false;
@@ -243,10 +245,11 @@ async function callerInfo(c) {
     `בשיחה אחת מותרות ${rules.perCall} שאלות. בשיחה הנוכחית נשאלו לפני השאלה הזו ${inCall}.`,
     next,
   ];
-  const drafts = c.system ? await pendingDrafts(env, phone) : [];
-  if (drafts.length) lines.push(`טיוטות שמחכות להחלטה (עוד לא הועלו): ${drafts.map((d) => `טיוטה ${d.id} ל-${d.system} /${d.target_folder ? `${d.target_folder}/` : ''}${d.target_file}`).join(', ')}.`);
-  const takes = c.system ? await recentTakes(env, phone, 3) : [];
-  if (takes.length) lines.push(`הקלטות שהמתקשר הקליט לשלוחות (מהחדשה): ${takes.map((t) => `take:${t.id}${t.call_id === c.callId ? ' (בשיחה הזו)' : ''}`).join(', ')}.`);
+  lines.push(...(await clientFiles(env, phone, { callId: c.callId, hasSystem: !!c.system })));
+  if (rules.admin) {
+    const open = await listReports(env, { status: 'open', limit: 50 });
+    if (open.length) lines.push(`יש ${open.length} פניות פתוחות למנהל (בקשות, יכולות חסרות או תקלות). אם הוא שואל אם השאירו לו משהו: list_reports.`);
+  }
   return lines.join('\n');
 }
 
@@ -330,4 +333,19 @@ async function tail(c, row) {
   if (rules.maxQ > 0 && (await usedQuestions(env, c.phone, rules, c.nowMs)) >= rules.maxQ) return { kind: 'end', text: lastLine(rules.per) };
   if ((await callCount(env, c)) >= rules.perCall) return { kind: 'restart', text: `${T.callMax}. ${T.newConversation}` }; // the period's limit still allows: a new conversation
   return { kind: 'listen', text: cfg.nextPrompt };
+}
+
+const hhmm = (s) => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(s * 1000));
+
+/** The client's drafts, takes (by phone and by e-mail) and recent jobs, for the AI (same by phone and e-mail). */
+export async function clientFiles(env, phone, { callId = null, hasSystem = true } = {}) {
+  if (!hasSystem) return [];
+  const lines = [];
+  const drafts = await pendingDrafts(env, phone);
+  if (drafts.length) lines.push(`טיוטות שמחכות להחלטה (עוד לא הועלו), מהחדשה: ${drafts.map((d) => `טיוטה ${d.id} ל-${d.system} /${d.target_folder ? `${d.target_folder}/` : ''}${d.target_file} (${d.seconds ?? '?'} שנ׳, נוצרה ${hhmm(d.at)})`).join(', ')}.`);
+  const takes = await recentTakes(env, phone, 5);
+  if (takes.length) lines.push(`הקלטות וקבצים של הלקוח (מהחדש): ${takes.map((t) => `take:${t.id} (${String(t.call_id).startsWith('mail:') ? 'קובץ ששלח במייל' : t.call_id === callId ? 'הוקלט בשיחה הזו' : 'הוקלט בטלפון'}, ${hhmm(t.at)})`).join(', ')}.`);
+  const jobs = await all(env, `SELECT id, status, request, result, at FROM ai_jobs WHERE who = ? AND at > ? ORDER BY id DESC LIMIT 5`, phone, nowSec() - 3600);
+  if (jobs.length) lines.push(`עבודות בשעה האחרונה (מהחדשה): ${jobs.map((j) => `${hhmm(j.at)} ${{ ok: 'הועלה', draft: 'נוצרה טיוטה', error: 'נכשלה' }[j.status] || j.status}: ${String(j.result).slice(0, 120)}`).join(' | ')}. עבודה שנכשלה לא יצרה טיוטה.`);
+  return lines;
 }

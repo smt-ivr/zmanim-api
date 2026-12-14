@@ -7,7 +7,7 @@ import { all, first, listOf, moveClients, nowSec, phoneOfEmail, run } from './da
 import { base64, download, remove, upload, yemotToken } from './yemot.js';
 import { findPhrase, makeMusic } from './gemini.js';
 import { geminiKey, getConfig } from './data.js';
-import { echo, encodeWav, mixMusic, parseWav, reverb, seconds, split, trim } from './wav.js';
+import { echo, encodeWav, join, loudness, mixMusic, parseWav, reverb, seconds, split, trim } from './wav.js';
 import { blockedBy, makeDraft, rulesOfSystem } from './drafts.js';
 
 const API = 'https://www.call2all.co.il/ym/api/';
@@ -95,20 +95,24 @@ async function toWav(token, bytes, mime, filename, fetchImpl, { wait = 1500, tri
 }
 
 /** A job with nothing to change: the original goes straight to the extension, and Yemot converts it. */
-const plainUpload = (p) => /^attachment:/i.test(String(p.source ?? '')) && p.start == null && p.end == null && !p.split_every && !p.music?.source && !(Array.isArray(p.effects) && p.effects.length);
+const plainUpload = (p) => /^attachment:/i.test(String(p.source ?? '')) && !(Array.isArray(p.sources) && p.sources.length) && !p.volume && p.start == null && p.end == null && !p.split_every && !p.music?.source && !(Array.isArray(p.effects) && p.effects.length);
 
 // ------------------------------------------------------------------ a job
 /**
  * Resolves a source to audio: "attachment:2" (of the e-mail), "ext:3/000" (a file in the system), "music:5"
  * (music the AI made), "recording:12" (a recorded question; admins only).
  */
-async function source(env, ctx, ref, { background = false } = {}) {
+export async function source(env, ctx, ref, { background = false } = {}) {
   const r = String(ref ?? '').trim();
   let m;
   if ((m = /^generate:([\s\S]{2,})$/i.exec(r))) {
     // background music made for this job: always without singing
     const cfg = await getConfig(env);
-    const { bytes, mime } = await makeMusic({ key: await geminiKey(env), cfg: { ...cfg, musicVocals: 'none' }, prompt: `${m[1].trim()}. Soft background music for speech, steady and calm.`, fetchImpl: ctx.fetchImpl });
+    const musicKey = await geminiKey(env);
+    const make = () => makeMusic({ key: musicKey, cfg: { ...cfg, musicVocals: 'none' }, prompt: `${m[1].trim()}. Soft background music for speech, steady and calm.`, fetchImpl: ctx.fetchImpl });
+    let made;
+    try { made = await make(); } catch { made = await make(); } // the music model sometimes returns nothing: once more
+    const { bytes, mime } = made;
     return toWav(ctx.system.token, bytes, mime, /mpeg|mp3/i.test(mime) ? 'music.mp3' : 'music.wav', ctx.fetchImpl, { wait: ctx.waitMs ?? 1500 });
   }
   if ((m = /^attachment:(\d+)$/i.exec(r))) {
@@ -128,6 +132,15 @@ async function source(env, ctx, ref, { background = false } = {}) {
     if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('ההקלטה לא נמצאה');
     return parseWav(new Uint8Array(await download(await yemotToken(env), `${row.path}.wav`, ctx.fetchImpl)));
   }
+  if ((m = /^draft:(\d+)$/i.exec(r))) {
+    // a draft made before (still a draft, or published), of this client
+    const row = await first(env, `SELECT * FROM ai_drafts WHERE id = ?`, Number(m[1]));
+    if (!row || (!ctx.admin && row.who !== ctx.who && row.who !== ctx.phone)) throw new Error(`טיוטה ${m[1]} לא נמצאה`);
+    if (row.status === 'draft') return parseWav(new Uint8Array(await download(await yemotToken(env), `/aiq/dr_${row.id}.wav`, ctx.fetchImpl)));
+    const sys = row.status === 'published' && (await first(env, `SELECT token FROM ai_systems WHERE id = ?`, row.system_id));
+    if (!sys) throw new Error(`טיוטה ${m[1]} בוטלה`);
+    return parseWav(new Uint8Array(await download(sys.token, `/${row.target_folder ? `${row.target_folder}/` : ''}${row.target_file}.wav`, ctx.fetchImpl)));
+  }
   if ((m = /^music:(\d+)$/i.exec(r))) {
     const row = await first(env, `SELECT * FROM ai_media WHERE id = ? AND status = 'ready'`, Number(m[1]));
     if (!row || (!ctx.admin && row.phone !== ctx.phone)) throw new Error('קטע המוזיקה לא נמצא');
@@ -140,7 +153,7 @@ async function source(env, ctx, ref, { background = false } = {}) {
     if (!row?.rec) throw new Error('ההקלטה לא נמצאה');
     return parseWav(new Uint8Array(await download(await yemotToken(env), row.rec, ctx.fetchImpl)));
   }
-  throw new Error(`מקור לא מוכר: ${r}. אפשר attachment:<מספר>, take:<מספר>, ext:<שלוחה>/<קובץ>, music:<מספר>`);
+  throw new Error(`מקור לא מוכר: ${r}. אפשר attachment:<מספר>, take:<מספר>, draft:<מספר>, ext:<שלוחה>/<קובץ>, music:<מספר>`);
 }
 
 /**
@@ -171,7 +184,10 @@ export async function runJob(env, ctx, params) {
     const fileName = name || pad(await nextNumber(ctx.system.token, folder, ctx.fetchImpl));
     return done([await makeDraft(env, ctx, { folder, file: fileName, bytes: a.bytes, mime: a.mime || 'application/octet-stream', filename: a.filename, params })]);
   }
-  let audio = await source(env, ctx, params.source);
+  const list = [params.source, ...(Array.isArray(params.sources) ? params.sources : [])].filter((x) => x != null && String(x).trim()).slice(0, 10);
+  if (!list.length) throw new Error('לא נאמר מאיזה קובץ (source)');
+  // several sources: one after the other (e.g. a sentence before the message); the cut is on the result
+  let audio = list.length > 1 ? join(await Promise.all(list.map((x) => source(env, ctx, x))), { gap: params.gap ?? 0.3 }) : await source(env, ctx, list[0]);
   if (params.start != null || params.end != null) audio = trim(audio, params.start, params.end);
   for (const fx of Array.isArray(params.effects) ? params.effects.slice(0, 6) : []) {
     let { from, to } = fx;
@@ -184,6 +200,7 @@ export async function runJob(env, ctx, params) {
     else if (fx.type === 'reverb') audio = reverb(audio, { ...fx, from, to });
     else throw new Error(`אפקט לא מוכר: ${fx.type}`);
   }
+  if (params.volume) audio = loudness(audio, { normalize: params.volume.normalize !== false, db: params.volume.db }); // the speech, before the music
   if (params.music?.source) {
     const music = await source(env, { ...ctx, allowSung: params.music.allow_singing === true }, params.music.source, { background: true });
     audio = mixMusic(audio, music, params.music);
@@ -235,3 +252,18 @@ export const isLong = (params) => /^generate:/i.test(String(params?.source ?? ''
 
 /** The caller's last jobs (to tell whether a long one has finished). */
 export const recentJobs = (env, who, limit = 5) => all(env, `SELECT id, status, request, result, at FROM ai_jobs WHERE who = ? ORDER BY id DESC LIMIT ?`, who, limit);
+
+/** Audio attachments of an e-mail, kept as the client's takes (heard and used by phone, too). Returns their ids. */
+export async function saveMailTakes(env, { phone, msgId, attachments, fetchImpl = fetch }) {
+  const own = await yemotToken(env);
+  if (!own || !phone) return [];
+  const ids = [];
+  const key = String(msgId || Date.now()).replace(/[^a-z0-9]/gi, '').slice(-24) || String(Date.now());
+  for (const [i, a] of attachments.slice(0, 10).entries()) {
+    try {
+      const path = await upload(own, `/aiq/mail_${key}_${i + 1}`, a.bytes, fetchImpl, a.mime || 'application/octet-stream', a.filename);
+      ids.push(await saveTake(env, { phone, callId: `mail:${key}`, qName: `a${i + 1}`, path }));
+    } catch (e) { console.error('[ivr-ai] mail take', e?.message || e); ids.push(null); }
+  }
+  return ids;
+}

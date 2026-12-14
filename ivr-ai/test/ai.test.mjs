@@ -222,7 +222,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music', 'report_to_admin', 'send_file_email']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -797,7 +797,7 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   // the reply that confirms: the drafts go to the extension
   steps.push({ functionCall: { name: 'publish_draft', args: { ids: [1, 2, 3] } } }, { text: 'הועלה.' });
   await handleEmail(env, { from: 'me@example.com', subject: 'Re: שיעור', text: 'מאשר, תעלה', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: async (url, opts) => {
-    if (String(url).includes('generativelanguage')) { const b = JSON.parse(opts.body); if (!b.contents.at(-1).parts[0].functionResponse) assert.match(b.contents.at(-1).parts[0].text, /טיוטה 3 ל-המערכת \/3\/010/); }
+    if (String(url).includes('generativelanguage')) { const b = JSON.parse(opts.body); if (!b.contents.at(-1).parts[0].functionResponse) assert.match(b.systemInstruction.parts[0].text, /טיוטה 3 ל-המערכת \/3\/010/); }
     return f(url, opts);
   } });
   assert.deepEqual(results.at(-1).published.map((x) => x.uploaded), ['/3/008', '/3/009', '/3/010']);
@@ -862,7 +862,7 @@ test('record now: the caller records to # , the take is kept, then uploaded and 
   // the AI knows the take; it plays it back, then uploads it trimmed to extension 4
   steps.push({ functionCall: { name: 'play_file', args: { type: 'take', id: take.id } } }, { text: 'הנה מה שהקלטת.' });
   const r3 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'תשמיע לי' }, f);
-  assert.match(asked.at(-2).systemInstruction.parts[0].text, new RegExp(`take:${take.id} \\(בשיחה הזו\\)`));
+  assert.match(asked.at(-2).systemInstruction.parts[0].text, new RegExp(`take:${take.id} \\(הוקלט בשיחה הזו`));
   assert.match(r3, /^read=t-הנה מה שהקלטת\.f-\/aiq\/rec1_2\./);
   steps.push({ functionCall: { name: 'audio_job', args: { source: `take:${take.id}`, folder: '4', start: 1 } } }, { text: 'הטיוטה מוכנה לשלוחה 4 כקובץ 000. להעלות?' });
   const r4 = await call(env, { ...base, q1: 'x', q2: 'x', q3: 'x', q4: 'תעלה לשלוחה 4 בלי השנייה הראשונה' }, f);
@@ -1287,4 +1287,128 @@ test('memory: every call is new; on request the last conversation (or one by dat
   assert.match(said, /ומה הלאה/); // the one before it (with what it continued)
   // another caller cannot reach them
   assert.equal((await listConversations(env, '0509999999', 'none')).length, 0);
+});
+
+test('audio: louder speech, and several recordings joined into one (a sentence before a message), also from a draft', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { loudness, join, seconds } = globalThis.__wav;
+  const quiet = { rate: 8000, samples: new Int16Array(8000).fill(1000) };
+  const loud = loudness(quiet, {});
+  assert.ok(loud.samples[0] > 25000 && loud.samples[0] <= 32767);
+  assert.ok(loudness(quiet, { normalize: false, db: 6 }).samples[0] > 1900);
+  assert.ok(Math.abs(loudness({ rate: 8000, samples: new Int16Array([30000]) }, { db: 12 }).samples[0]) <= 32767); // limited, not wrapped
+  const j = join([quiet, { rate: 16000, samples: new Int16Array(16000) }], { gap: 0.5 });
+  assert.equal(j.rate, 8000);
+  assert.equal(seconds(j), 2.5);
+  // a job: take + an existing file, louder, to M1391 (a system message is a file like any other)
+  const { env } = await setup();
+  const y = fakeYemot();
+  await putSetting(env, 'yemot_token', 'own:pw');
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'sys:pw', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, system_ids, created_at, updated_at) VALUES ('0505550000', '1', 1, 1)`).run();
+  const { saveTake, systemsFor } = await import('../src/files.js');
+  y.files.set('/aiq/t1.wav', globalThis.__wav.encodeWav(new Int16Array(8000).fill(500), 8000));
+  const take = await saveTake(env, { phone: '0505550000', callId: 'c', qName: 'q1', path: '/aiq/t1' });
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0505550000', systems: await systemsFor(env, { phone: '0505550000' }), fetchImpl: y.fetchImpl });
+  const r = await fns.run('audio_job', { source: `take:${take}`, sources: ['ext:3/007'], gap: 0, volume: { normalize: true }, folder: '1/1', name: 'M1391' });
+  assert.equal(r.drafts[0].target, '/1/1/M1391');
+  assert.equal(r.drafts[0].seconds, 2);
+  const made = globalThis.__wav.parseWav(y.files.get('/aiq/dr_1.wav'));
+  assert.ok(Math.max(...made.samples.slice(0, 8000)) > 25000); // louder
+  // a draft is a source too (another edit on top of it)
+  const r2 = await fns.run('audio_job', { source: 'draft:1', start: 0, end: 1, folder: '1/1', name: '005' });
+  assert.equal(r2.drafts[0].seconds, 1);
+  assert.match(fns.note, /M1391/);
+});
+
+test('e-mail and phone are one client: instructions, takes, drafts and the thread as a conversation; admin tools only when proven', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env } = await setup();
+  const y = fakeYemot();
+  await putSetting(env, 'yemot_token', 'own:pw');
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', history: true, adminPhones: ['0501110000'] }));
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'sys:pw', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, name, system_ids, emails, instructions, created_at, updated_at) VALUES ('0505551111', 'לוי', '1', 'levi@example.com', 'קרא לו רבי לוי', 1, 1), ('0501110000', 'המנהל', '', 'boss@example.com', '', 1, 1)`).run();
+  const { handleEmail } = await import('../src/email.js');
+  const sent = [];
+  const f = async (url, opts) => {
+    if (!String(url).includes('generativelanguage')) return y.fetchImpl(url, opts);
+    const b = JSON.parse(opts.body);
+    sent.push(b);
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'בסדר.' }] } }] }));
+  };
+  const replies = [];
+  const mp3 = new Uint8Array([73, 68, 51, 1, 2, 3]);
+  await handleEmail(env, { from: 'levi@example.com', subject: 'הקלטה', text: 'הנה קובץ', messageId: '<a1@x>', attachments: [{ filename: 'a.mp3', mimeType: 'audio/mpeg', content: mp3 }] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  const sys0 = sent[0].systemInstruction.parts[0].text;
+  assert.match(sys0, /קרא לו רבי לוי/); // the client's instructions, as by phone
+  assert.match(JSON.stringify(sent[0].contents), /take:1/); // the attachment is the client's take
+  assert.ok(sent[0].tools[0].functionDeclarations.some((d) => d.name === 'audio_job'));
+  assert.ok(!sent[0].tools[0].functionDeclarations.some((d) => ['end_call', 'start_recording', 'set_settings'].includes(d.name)));
+  // the same thread: its earlier mail is the history
+  await handleEmail(env, { from: 'levi@example.com', subject: 'Re: הקלטה', text: 'ומה עכשיו?', messageId: '<a2@x>', inReplyTo: '<a1@x>', references: '<a1@x>', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  assert.match(JSON.stringify(sent[1].contents), /הנה קובץ/);
+  // a new mail (no thread): a new conversation
+  await handleEmail(env, { from: 'levi@example.com', subject: 'חדש', text: 'שלום', messageId: '<b1@x>', attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  assert.equal(sent[2].contents.length, 1);
+  assert.match(replies[1].headers.References, /<a1@x>/);
+  // by phone: the take from the mail is there
+  sent.length = 0;
+  await call(env, { key: await getKey(env), ApiPhone: '0505551111', ApiCallId: 'p1', q1: 'מה יש לי?' }, f);
+  assert.match(sent[0].systemInstruction.parts[0].text, /take:1 \(קובץ ששלח במייל/);
+  // the admin's address: admin tools only when the mail passed the sender checks
+  sent.length = 0;
+  await handleEmail(env, { from: 'boss@example.com', subject: 'x', text: 'x', messageId: '<c1@x>', authOk: false, attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  assert.ok(!sent[0].tools[0].functionDeclarations.some((d) => d.name === 'set_settings'));
+  assert.match(sent[0].systemInstruction.parts[0].text, /לא אומת/);
+  await handleEmail(env, { from: 'boss@example.com', subject: 'x', text: 'x', messageId: '<c2@x>', authOk: true, attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  assert.ok(sent[1].tools[0].functionDeclarations.some((d) => d.name === 'set_settings'));
+});
+
+test('reports to the admin: kept, mailed with details once a day, listed by phone and on the page; files sent by mail', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env, key } = await setup();
+  const y = fakeYemot();
+  const { setMailer } = await import('../src/reports.js');
+  const mails = [];
+  setMailer(async (e, m) => { mails.push(m); });
+  await putSetting(env, 'yemot_token', 'own:pw');
+  await putSetting(env, 'cfg', JSON.stringify({ listenMode: 'voice', adminPhones: ['0501110000'], adminName: 'שימי' }));
+  await env.DB.prepare(`INSERT INTO ai_systems (name, token, created_at, updated_at) VALUES ('ס', 'sys:pw', 1, 1)`).run();
+  await env.DB.prepare(`INSERT INTO ai_phones (phone, name, system_ids, emails, created_at, updated_at) VALUES ('0505552222', 'דן', '1', 'dan@example.com', 1, 1), ('0501110000', 'המנהל', '', 'boss@example.com', 1, 1)`).run();
+  let step = null;
+  const f = async (url, opts) => {
+    if (!String(url).includes('generativelanguage')) return y.fetchImpl(url, opts);
+    const b = JSON.parse(opts.body);
+    const last = b.contents.at(-1).parts[0];
+    if (step && !last.functionResponse) { const s = step; step = null; return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: s }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: last.functionResponse ? 'העברתי.' : 'בסדר.' }] } }] }));
+  };
+  step = { name: 'report_to_admin', args: { kind: 'missing', subject: 'אין הגברת עוצמה', details: 'דן ביקש להגביר את ההודעה בשלוחה 1/1, ואין כלי לזה' } };
+  assert.match(await call(env, { key, ApiPhone: '0505552222', ApiCallId: 'r1', q1: 'תגיד לשימי שחסר' }, f), /העברתי/);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, 'boss@example.com');
+  assert.match(mails[0].subject, /יכולת חסרה.*אין הגברת עוצמה/);
+  assert.match(mails[0].html, /דן/);
+  assert.match(mails[0].text, /שלוחה 1\/1/);
+  step = { name: 'report_to_admin', args: { kind: 'missing', subject: 'אין הגברת עוצמה', details: 'שוב' } };
+  await call(env, { key, ApiPhone: '0505552222', ApiCallId: 'r2', q1: 'שוב' }, f);
+  assert.equal(mails.length, 1); // once a day
+  // the admin asks by phone
+  const adm = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false, adminName: 'שימי' }, admin: true, phone: '0501110000', fetchImpl: f });
+  const list = await adm.run('list_reports', {});
+  assert.equal(list.reports[0].subject, 'אין הגברת עוצמה');
+  // the page
+  const token = await loginToken(env);
+  assert.equal((await admin(env, 'GET', 'reports', null, token)).data.length, 1);
+  await admin(env, 'POST', `reports/${list.reports[0].id}/done`, {}, token);
+  assert.equal((await admin(env, 'GET', 'reports', null, token)).data.length, 0);
+  // "send me the file by mail": to the client's address, attached
+  const { systemsFor } = await import('../src/files.js');
+  const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0505552222', emails: ['dan@example.com'], systems: await systemsFor(env, { phone: '0505552222' }), fetchImpl: y.fetchImpl });
+  const s = await fns.run('send_file_email', { type: 'ext', path: '3/007' });
+  assert.equal(s.sent_to.length, 1);
+  assert.equal(mails.at(-1).to, 'dan@example.com');
+  assert.equal(mails.at(-1).attachments[0].filename, 'ext-3_007.wav');
+  setMailer(null);
 });

@@ -3,6 +3,7 @@ import { handle as ivrSafed } from '../../ivr-safed/src/index.js';
 import { handle as ivrMinutes } from '../../ivr-minutes/src/index.js';
 import { handle as ivrAi } from '../../ivr-ai/src/index.js';
 import { handleEmail as ivrAiEmail } from '../../ivr-ai/src/email.js';
+import { setMailer as setAiMailer } from '../../ivr-ai/src/reports.js';
 import PostalMime from './vendor/postal-mime/postal-mime.js';
 import { mailReady, sendMailAs } from './mail.js';
 import { authenticate, cleanup, requireAdmin, requirePerm, requireSuper } from './auth.js';
@@ -201,6 +202,20 @@ function stripBase(env, url) {
   return { path: url.pathname };
 }
 
+// The AI line sends its own mail (files to a client, messages to the admin) through the host's mail service.
+setAiMailer(async (env, mail) => {
+  if (!(await mailReady(env))) throw new Error('שליחת מיילים לא מוגדרת באתר');
+  await sendMailAs(env, { fromName: 'שיחה עם AI', fromLocal: 'ai', ...mail });
+});
+
+/** Did the mail pass the sender checks (DKIM or DMARC pass for the sender's domain)? A From line alone can be forged. */
+function mailAuthOk(message, from) {
+  const domain = String(from).split('@')[1] || '';
+  const res = [message.headers.get('authentication-results'), message.headers.get('arc-authentication-results')].filter(Boolean).join(';').toLowerCase();
+  if (!domain || !res) return false;
+  return new RegExp(`dmarc=pass[^;]*header\\.from=${domain.replace(/\./g, '\\.')}`).test(res) || new RegExp(`dkim=pass[^;]*header\\.(d|i)=@?${domain.replace(/\./g, '\\.')}`).test(res);
+}
+
 /** Mail for the AI line: parsed here (the host's mail parser), answered through the host's mail service. */
 async function aiMail(message, env, ctx) {
   const auto = (message.headers.get('auto-submitted') || 'no').toLowerCase() !== 'no' || /bulk|junk|auto_reply|list/i.test(message.headers.get('precedence') || '');
@@ -213,7 +228,7 @@ async function aiMail(message, env, ctx) {
     if (!(await mailReady(env))) return;
     await sendMailAs(env, { fromName: 'שיחה עם AI', fromLocal: 'ai', ...mail });
   };
-  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', messageId: p.messageId || '', attachments: p.attachments || [] }, { reply, ctx });
+  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', messageId: p.messageId || '', inReplyTo: p.inReplyTo || '', references: p.references || '', authOk: mailAuthOk(message, from), attachments: p.attachments || [] }, { reply, ctx });
   console.log('[ai-mail]', from, result.status, result.detail);
 }
 

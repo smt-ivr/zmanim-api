@@ -5,7 +5,10 @@ import { cleanConfig, geminiKey } from './data.js';
 import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { browse, secretsOf } from './web.js';
 import { browserStep, hasBrowser } from './browser.js';
-import { cleanFolder, isLong, logFailedJob, playableFile, recentJobs, runJob } from './files.js';
+import { cleanFolder, isLong, logFailedJob, playableFile, recentJobs, runJob, source as audioOf } from './files.js';
+import { closeReport, report, reportsForAdmin, sendMail, cardHtml } from './reports.js';
+import { encodeWav } from './wav.js';
+import { base64 } from './yemot.js';
 import { blockedBy, discardDrafts, draftForPlay, existing, folderInfo, fullPath, pendingDrafts, publishDrafts, rulesOfSystem } from './drafts.js';
 import { session, yemotToken } from './yemot.js';
 import { filePath, listFiles, startMusic } from './media.js';
@@ -185,7 +188,11 @@ export const FILE_NOTE = [
   'כל עבודה יוצרת קודם טיוטה, שלא עולה למערכת. אחרי audio_job אמור מה נוצר ולאן הוא אמור לעלות, ואם הוא ידרוס קובץ קיים (overwrites) אמור זאת במפורש, כולל מה הקובץ הקיים (למשל M0000 הוא הפתיח). הצע להשמיע את הטיוטה (play_file מסוג draft) ואת הקובץ הקיים (play_file מסוג ext). העלה (publish_draft) רק אחרי שהמשתמש אישר, ודריסה (overwrite) רק אחרי אישור מפורש לדריסה. כלל של המערכת שחוסם משהו הוא סופי: אל תנסה לעקוף אותו.',
   'audio_job: הכנת קובץ לשלוחה (טיוטה), עם חיתוך (start ו-end בשניות), אפקטים (effects: הד echo או חלל reverb, על כל הקובץ, על טווח from-to בשניות, או על מילים מסוימות בשדה phrase), חלוקה לחלקים (split_every בשניות, החיתוך בהפסקה הקרובה) ומוזיקת רקע (music עם source, volume 0 עד 100, fade, duck להנמכה בזמן דיבור, intro ו-outro בשניות של מוזיקה לבד).',
   'מוזיקת רקע: אם המשתמש לא ציין קובץ מסוים, השתמש ב-generate:<תיאור באנגלית של הסגנון> (נוצרת מוזיקה חדשה בלי שירה, לוקח כדקה). לעולם אל תשתמש כרקע בשיר עם מילים, אלא אם ביקשו במפורש (allow_singing). עבודה עם generate רצה ברקע: אמור שהיא תסתיים בעוד כדקה, ואפשר לשאול על המצב עם job_status.',
-  'מקור (source): take:<מספר> להקלטה שהמתקשר הקליט בשיחה, attachment:<מספר> לקובץ מצורף, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
+  'מקור (source): take:<מספר> להקלטה של הלקוח (שהקליט בטלפון, או קובץ ששלח במייל), attachment:<מספר> לקובץ מצורף למייל הנוכחי, draft:<מספר> לטיוטה שנוצרה קודם, ext:<שלוחה>/<שם קובץ> לקובץ שכבר במערכת (למשל ext:9/000), music:<מספר> למוזיקה שנוצרה.',
+  'חיבור כמה קבצים לקובץ אחד: source הוא הראשון ו-sources הם הבאים אחריו לפי הסדר (למשל להוסיף משפט בתחילת הודעה: מקליטים את המשפט, ואז source=take של המשפט ו-sources=[ext של ההודעה]).',
+  'הגברת עוצמת הדיבור: volume עם normalize (עד העוצמה המרבית בלי עיוות) ואם צריך עוד db (למשל +3). אפשר על קובץ קיים: source=ext:<שלוחה>/<קובץ>, ולהעלות לאותו שם (דריסה, אחרי אישור).',
+  'הודעות מערכת (קבצי M עם 4 ספרות, למשל M0000 פתיח, M1000 תפריט, M1391 תפריט הכוכבית בעת שמיעת הודעות בשלוחת השמעת קבצים) הן קבצים רגילים להעלאה עם audio_job (name=M1391). זו לא פעולת ניהול: מותר, אלא אם כלל של המערכת חוסם (הכלי יגיד).',
+  'עבודה שנכשלה (גם ברקע, ראה job_status): אמור שנכשלה ולמה, והצע לנסות שוב. לעולם אל תציג טיוטה ישנה כאילו היא התוצאה החדשה: בדוק את המספר והשעה של הטיוטה.',
   'בלי name הקובץ מקבל את המספר הפנוי הבא בשלוחה. בחלוקה לחלקים כל חלק מקבל מספר משלו. זמנים כמו "דקה וחצי" המר לשניות (90).',
   'list_folder: רשימת הקבצים בשלוחה, כדי לדעת מה יש בה. כדי להשמיע למתקשר קובץ קיים במערכת (הודעה, שיעור), הפעל play_file מסוג ext עם path כמו 3/000.',
   'start_recording: כשהמתקשר רוצה להקליט עכשיו (הודעה, שיעור, ברכה) כדי להעלות לשלוחה. אחרי התשובה שלך הוא ישמע צליל, יקליט ויסיים בסולמית. כתוב רק משפט קצר כמו "הקליטו אחרי הצליל, ובסיום הקישו סולמית". אחרי ההקלטה היא נשמרת כ-take:<מספר>, ואז שאל לאיזו שלוחה להעלות ואם לערוך. אפשר להשמיע לו אותה עם play_file מסוג take.',
@@ -230,11 +237,14 @@ const EFFECT_PARAMS = {
 export const FILE_DECLARATIONS = [
   {
     name: 'audio_job',
-    description: 'העלאת קובץ שמע לשלוחה במערכת, עם חיתוך, חלוקה לחלקים ומוזיקת רקע לפי הצורך.',
+    description: 'הכנת קובץ שמע לשלוחה במערכת (טיוטה): חיבור כמה קבצים, חיתוך, הגברת עוצמה, אפקטים, חלוקה לחלקים ומוזיקת רקע לפי הצורך.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        source: { type: 'STRING', description: 'take:<מספר> | attachment:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
+        source: { type: 'STRING', description: 'take:<מספר> | attachment:<מספר> | draft:<מספר> | ext:<שלוחה>/<קובץ> | music:<מספר>' },
+        sources: { type: 'ARRAY', items: { type: 'STRING' }, description: 'קבצים נוספים לחבר אחרי source, לפי הסדר (למשל משפט בהתחלה: source=המשפט, sources=[ההודעה])' },
+        gap: { type: 'NUMBER', description: 'בחיבור: שניות של שקט בין הקבצים (ברירת מחדל 0.3)' },
+        volume: { type: 'OBJECT', description: 'עוצמת הדיבור (לא חובה)', properties: { normalize: { type: 'BOOLEAN', description: 'להגביר עד העוצמה המרבית בלי עיוות (ברירת מחדל כן)' }, db: { type: 'NUMBER', description: 'שינוי נוסף בדציבלים: +3 קצת חזק, +6 בערך פי שניים, מינוס להחלשה' } } },
         effects: EFFECT_PARAMS,
         folder: { type: 'STRING', description: 'השלוחה להעלאה, למשל 3 או 1/2' },
         name: { type: 'STRING', description: 'שם הקובץ (לא חובה), למשל 005' },
@@ -292,7 +302,8 @@ export function fileTools(env, { systems = [], system = null, admin = false, pho
       if (name === 'publish_draft') return publishDrafts(env, ctx, args.ids, { overwrite: args.overwrite === true });
       if (name === 'discard_draft') return discardDrafts(env, ctx, args.ids);
       if (name === 'job_status') {
-        return { jobs: (await recentJobs(env, who)).map((j) => ({ status: { ok: 'הסתיים', draft: 'טיוטה מוכנה (עוד לא הועלתה)', error: 'נכשל' }[j.status] || j.status, result: j.result.slice(0, 200) })) };
+        const t = (x) => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }).format(new Date(x * 1000));
+        return { jobs: (await recentJobs(env, who)).map((j) => ({ at: t(j.at), status: { ok: 'הסתיים', draft: 'טיוטה מוכנה (עוד לא הועלתה)', error: 'נכשל (לא נוצרה טיוטה)' }[j.status] || j.status, request: j.request.slice(0, 200), result: j.result.slice(0, 200) })) };
       }
       if (name === 'audio_job') {
         // music made for the job takes about a minute: in a call it runs after the reply
@@ -342,6 +353,39 @@ const CALL_DECLARATIONS = [
   { name: 'create_music', description: 'יצירת קטע מוזיקה (עד כחצי דקה) לפי תיאור: סגנון, כלים, מצב רוח, ואפשר מילים לשירה. מוכן בעוד כדקה.', parameters: { type: 'OBJECT', properties: { description: { type: 'STRING', description: 'תיאור המוזיקה, רצוי באנגלית' }, lyrics: { type: 'STRING', description: 'המילים לשירה (לא חובה), בשפה שבה ישירו אותן' }, singer: { type: 'STRING', enum: ['male', 'female'], description: 'male (ברירת מחדל), או female רק כשהמתקשר ביקש במפורש שתשיר אישה' } }, required: ['description'] } },
 ];
 
+const EXTRA_DECLARATIONS = [
+  {
+    name: 'report_to_admin',
+    description: 'העברת הודעה מפורטת למנהל (במייל ובממשק): בקשה שהמשתמש ביקש להעביר, יכולת אמיתית שחסרה, או תקלה.',
+    parameters: { type: 'OBJECT', properties: {
+      kind: { type: 'STRING', enum: ['request', 'missing', 'bug'], description: 'request בקשה שהמשתמש ביקש להעביר; missing יכולת שחסרה ונדרשה; bug תקלה בכלי' },
+      subject: { type: 'STRING', description: 'נושא קצר וברור' },
+      details: { type: 'STRING', description: 'פירוט מלא: מה המשתמש רצה (במילים שלו), באיזו מערכת ושלוחה, מה ניסית, מה חסר או מה השגיאה המדויקת' },
+    }, required: ['kind', 'subject', 'details'] },
+  },
+  {
+    name: 'send_file_email',
+    description: 'שליחת קובץ שמע למייל של הלקוח (מוזיקה, הקלטה take, טיוטה, או קובץ מהמערכת). במייל: הקובץ מצורף לתשובה.',
+    parameters: { type: 'OBJECT', properties: {
+      type: { type: 'STRING', enum: ['music', 'take', 'draft', 'ext', 'recording'] },
+      id: { type: 'INTEGER', description: 'המספר (ל-music, take, draft, recording)' },
+      path: { type: 'STRING', description: 'ל-ext: שלוחה/קובץ, למשל 1/1/005 או M0000' },
+      system: { type: 'STRING', description: 'ל-ext: שם המערכת, כשיש כמה' },
+      message: { type: 'STRING', description: 'משפט קצר לגוף המייל (לא חובה)' },
+    }, required: ['type'] },
+  },
+];
+const ADMIN_REPORT_DECLARATIONS = [
+  { name: 'list_reports', description: 'הפניות הפתוחות שהשאירו משתמשים או שה-AI העביר (בקשות, יכולות חסרות, תקלות).', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'close_report', description: 'סימון פנייה כטופלה.', parameters: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, note: { type: 'STRING', description: 'הערה (לא חובה)' } }, required: ['id'] } },
+];
+const reportNote = (cfg, mail) => [
+  `report_to_admin: העברה ל${cfg.adminName || 'מנהל'} (במייל מפורט, וגם בממשק). השתמש בו כשהמשתמש מבקש להעביר משהו ("תגיד ל${cfg.adminName || 'מנהל'}", "תעביר להנהלה", "שיטפל בזה"), וגם בעצמך כשמשהו אמיתי חסר: המשתמש צריך יכולת שאין לך, או שכלי נכשל בתקלה (לא בגלל טעות של המשתמש או פרט חסר). לא על שיחה רגילה, לא על מה שאתה יכול לבצע, ולא על מה שאסור לפי ההנחיות. כתוב פירוט מלא ומדויק, ואחרי זה אמור למשתמש שהעברת.`,
+  mail
+    ? 'זה מייל, ולא שיחת טלפון: זה אותו לקוח, עם אותן מערכות, הקלטות (take), טיוטות והנחיות כמו בטלפון, וכל פעולה שאפשר בטלפון אפשר גם כאן. play_file ו-send_file_email מצרפים את הקובץ לתשובה במייל. אין הקלטה במייל: כדי להקליט מצרפים קובץ שמע, או מתקשרים.'
+    : 'send_file_email: כשהמתקשר מבקש לקבל קובץ למייל ("תשלח לי את זה למייל"). הקבצים והטיוטות שהלקוח שלח במייל זמינים גם כאן (take), וגם הפוך.',
+].join('\n');
+
 /**
  * The functions of one call: web search (when on) and hanging up for everyone, and the admin actions for an
  * admin phone. `state.hangup` turns true when the AI asked to end the call.
@@ -380,23 +424,55 @@ const BROWSE_DECLARATION = {
   },
 };
 
-export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, conv = null, system = null, systems = null, limited = false, fetchImpl = fetch }) {
+export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null, conv = null, system = null, systems = null, limited = false, via = 'phone', who: whoKey = phone, attachments = [], createdDrafts = [], emails = [], name: clientName = '', history = [], fetchImpl = fetch }) {
   systems = systems || (system ? [system] : []);
-  const files = systems.length ? fileTools(env, { systems, admin, phone, via: 'phone', who: phone, ctx, fetchImpl }) : null;
-  const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [], memory: false, forgotCurrent: false };
+  const mail = via === 'email';
+  const files = systems.length ? fileTools(env, { systems, admin, phone, via, who: whoKey, attachments, createdDrafts, ctx, fetchImpl }) : null;
+  const state = { hangup: false, newConversation: false, record: false, tokens: 0, play: null, browsed: false, secrets: [], memory: false, forgotCurrent: false, reported: false, attachments: [], log: [] };
+  /** A file as WAV bytes: music, take, draft, recording (admin) or a file in one of the systems. */
+  const fileBytes = async (args) => {
+    const t = String(args.type || '');
+    let ref, sys = null;
+    if (t === 'ext') {
+      sys = systems.length === 1 && !args.system ? systems[0] : systems.find((x) => args.system && x.name.toLowerCase().includes(String(args.system).toLowerCase()));
+      if (!sys) throw new Error(systems.length ? `יש כמה מערכות (${systems.map((x) => x.name).join(', ')}). שלח את המערכת בשדה system` : 'אין מערכת משויכת');
+      ref = `ext:${args.path}`;
+    } else if (['music', 'take', 'draft', 'recording'].includes(t)) ref = `${t}:${Number(args.id)}`;
+    else throw new Error('סוג קובץ לא מוכר');
+    const a = await audioOf(env, { admin, phone, who: whoKey, system: sys, fetchImpl }, ref);
+    return { filename: `${t}-${String(args.id ?? args.path ?? '').replace(/[^\w-]+/g, '_') || 'file'}.wav`, bytes: encodeWav(a.samples, a.rate) };
+  };
   // limited to topics: no web search, browsing or music (the tools that lead elsewhere)
   const canBrowse = !limited && !!callId && (cfg.browse === 'all' || (cfg.browse === 'admin' && admin));
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
-  const declarations = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (conv || !/_conversation/.test(d.name) || d.name === 'new_conversation') && (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
+  const declarations0 = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (conv || !/_conversation/.test(d.name) || d.name === 'new_conversation') && (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
+  const declarations = [...declarations0, ...EXTRA_DECLARATIONS, ...(admin ? ADMIN_REPORT_DECLARATIONS : [])]
+    .filter((d) => !mail || !['end_call', 'new_conversation', 'start_recording'].includes(d.name));
   return {
     state,
     declarations,
-    rounds: canBrowse ? 10 : 4,
-    note: [files ? `${FILE_NOTE}\n${systems.length > 1 ? `למתקשר יש כמה מערכות: ${systems.map((x) => x.name).join(', ')}. שאל באיזו מהן לטפל, אם לא נאמר.` : `המערכת של המתקשר: ${systems[0].name}.`}` : '', canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : ''].filter(Boolean).join('\n\n'),
+    rounds: canBrowse ? 10 : 6,
+    note: [reportNote(cfg, mail), files ? `${FILE_NOTE}\n${systems.length > 1 ? `למתקשר יש כמה מערכות: ${systems.map((x) => x.name).join(', ')}. שאל באיזו מהן לטפל, אם לא נאמר.` : `המערכת של המתקשר: ${systems[0].name}.`}` : '', canBrowse ? (real ? REAL_BROWSER_NOTE : BROWSE_NOTE) : ''].filter(Boolean).join('\n\n'),
     async run(name, args) {
       if (files && name === 'start_recording') { state.record = true; return { will_record_after_your_answer: true }; }
       if (files && ['audio_job', 'list_folder', 'job_status', 'publish_draft', 'discard_draft', 'check_target'].includes(name)) return files.run(name, args);
+      if (name === 'report_to_admin') {
+        state.reported = true;
+        return report(env, { phone, name: clientName, via, kind: args.kind, subject: args.subject, details: args.details, context: history });
+      }
+      if (name === 'send_file_email' || (mail && name === 'play_file')) {
+        const f = await fileBytes(args);
+        if (mail) { state.attachments.push(f); return { attached_to_the_reply: f.filename }; }
+        const to = admin && args.to ? [String(args.to).trim().toLowerCase()] : emails;
+        if (!to.length) throw new Error('ללקוח הזה לא מוגדר מייל (בממשק הניהול, בלשונית לקוחות)');
+        for (const addr of to) {
+          await sendMail(env, { to: addr, subject: `הקובץ שביקשת: ${f.filename}`, html: cardHtml('הקובץ שביקשת', [['קובץ', f.filename]], args.message || 'מצורף הקובץ שביקשת בשיחה.'), text: args.message || 'מצורף הקובץ שביקשת בשיחה.', attachments: [{ filename: f.filename, content: base64(f.bytes) }] });
+        }
+        return { sent_to: to.map((x) => x.replace(/^(.).*(@.*)$/, '$1…$2')) };
+      }
+      if (admin && name === 'list_reports') return { reports: await reportsForAdmin(env) };
+      if (admin && name === 'close_report') return closeReport(env, args.id, args.note);
       if (name === 'play_file' && args.type === 'draft') {
         if (!systems.length) throw new Error('אין מערכת משויכת לטלפון הזה');
         state.play = await draftForPlay(env, { systems, admin, who: phone }, args.id);

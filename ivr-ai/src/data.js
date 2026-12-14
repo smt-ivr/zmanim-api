@@ -125,6 +125,13 @@ export const SCHEMA = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ai_messages_q ON ai_messages (call_id, q_name)`,
   // An earlier conversation a conversation continues (the caller asked to resume it).
+  // Messages to the admin: requests to pass on, missing abilities and faults (the AI or the caller).
+  `CREATE TABLE IF NOT EXISTS ai_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'request', subject TEXT NOT NULL, details TEXT NOT NULL, context TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open', mailed INTEGER NOT NULL DEFAULT 0, note TEXT, at INTEGER NOT NULL, done_at INTEGER
+  )`,
   `CREATE TABLE IF NOT EXISTS ai_resumes (conv TEXT PRIMARY KEY, from_conv TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Music the AI made for a caller (uploaded to Yemot, played on request).
   `CREATE TABLE IF NOT EXISTS ai_media (

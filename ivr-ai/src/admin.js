@@ -9,6 +9,7 @@ import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotEr
 import { closeBrowser } from './browser.js';
 import { cleanRules, discardDrafts, draftAudio, publishDrafts } from './drafts.js';
 import { clientSystemIds } from './files.js';
+import { closeReport, listReports } from './reports.js';
 import { forgetJar } from './web.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 
@@ -387,6 +388,10 @@ const ROUTES = [
   ['POST', /^systems$/, async (env, req, url, m, ctx) => json(await saveSystem(env, null, await body(req), ctx.fetchImpl), 201)],
   ['PUT', /^systems\/(\d+)$/, async (env, req, url, m, ctx) => json(await saveSystem(env, +m[1], await body(req), ctx.fetchImpl))],
   ['DELETE', /^systems\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_systems WHERE id = ?`, +m[1]); return json({ ok: true }); }],
+  // ---- messages to the admin (requests, missing abilities, faults)
+  ['GET', /^reports$/, async (env, req, url) => json(await listReports(env, { status: ['open', 'done', 'all'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'open', limit: 200 }))],
+  ['POST', /^reports\/(\d+)\/done$/, async (env, req, url, m) => json(await closeReport(env, +m[1], (await body(req)).note))],
+  ['DELETE', /^reports\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_reports WHERE id = ?`, +m[1]); return json({ ok: true }); }],
   // ---- drafts waiting to be published
   ['GET', /^drafts$/, async (env) => json(await all(env, `SELECT d.*, s.name AS system, COALESCE(NULLIF(p.name, ''), q.name) AS client FROM ai_drafts d LEFT JOIN ai_systems s ON s.id = d.system_id LEFT JOIN ai_phones p ON p.phone = d.who LEFT JOIN ai_phones q ON (', ' || q.emails || ',') LIKE ('%, ' || d.who || ',%') ORDER BY d.id DESC LIMIT 100`))],
   ['GET', /^drafts\/(\d+)\/audio$/, async (env, req, url, m, ctx) => {

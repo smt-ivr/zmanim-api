@@ -199,3 +199,34 @@ function clip(f) {
   for (let i = 0; i < f.length; i++) { const v = f[i]; out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
   return out;
 }
+
+/**
+ * Louder (or quieter) speech. normalize: the loudest point to about -1 dB (as loud as it can be without
+ * distortion); db: a change in decibels on top (+6 = about twice as loud, -6 = half). Peaks are limited softly.
+ */
+export function loudness(a, { normalize = true, db = 0 } = {}) {
+  let peak = 1;
+  for (let i = 0; i < a.samples.length; i++) { const v = Math.abs(a.samples[i]); if (v > peak) peak = v; }
+  let g = normalize ? (32767 * 0.89) / peak : 1;
+  g *= 10 ** (Math.max(-30, Math.min(30, Number(db) || 0)) / 20);
+  const out = new Int16Array(a.samples.length);
+  const lim = 32767 * 0.89;
+  for (let i = 0; i < out.length; i++) {
+    const v = a.samples[i] * g;
+    // soft limit above -1 dB, so a louder file is not cut into noise
+    out[i] = Math.abs(v) <= lim ? v : Math.sign(v) * (lim + (32767 - lim) * Math.tanh((Math.abs(v) - lim) / (32767 - lim)));
+  }
+  return { rate: a.rate, samples: out };
+}
+
+/** Several recordings one after the other (resampled to the first one's rate), with `gap` seconds between. */
+export function join(list, { gap = 0.3 } = {}) {
+  if (!list.length) throw new Error('אין מה לחבר');
+  const rate = list[0].rate;
+  const parts = list.map((x) => (x.rate === rate ? x : resample(x, rate)));
+  const silence = Math.round(Math.max(0, Math.min(10, Number(gap) || 0)) * rate);
+  const out = new Int16Array(parts.reduce((n, p) => n + p.samples.length, 0) + silence * (parts.length - 1));
+  let o = 0;
+  parts.forEach((p, i) => { out.set(p.samples, o); o += p.samples.length + (i < parts.length - 1 ? silence : 0); });
+  return { rate, samples: out };
+}
