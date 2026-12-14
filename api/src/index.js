@@ -197,13 +197,10 @@ function stripBase(env, url) {
   return { path: url.pathname };
 }
 
-// The AI line moved to its own project (smti.uk/ai, repository smt-ivr/ai). Its old address keeps working:
-// the phone line and the API are passed on as they are (Yemot does not follow redirects); the page says it moved,
-// with a link to the new address.
+// The AI line moved to its own project (smti.uk/ai, repository smt-ivr/ai). Its old address only says so,
+// with a link to the new one (the phone extension points to the new address).
 const AI_HOME = 'https://smti.uk/ai';
-async function movedAi(request, sub, url) {
-  const target = `${AI_HOME}${sub || '/'}${url.search}`;
-  if (sub === '/talk' || sub.startsWith('/api/')) return fetch(new Request(target, request));
+function movedAi() {
   return new Response(MOVED_PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
 }
 const MOVED_PAGE = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -228,7 +225,7 @@ export default {
     // Separate project living in /ivr-minutes (own folder and minutes_* tables): minutes added by phone, with its own admin page.
     if (path === '/ivr-minutes' || path.startsWith('/ivr-minutes/')) return ivrMinutes(request, env, path.slice('/ivr-minutes'.length));
     // The AI line, now its own project at smti.uk/ai: the old address passes on to it.
-    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return movedAi(request, path.slice('/ivr-ai'.length), url);
+    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return movedAi();
 
     if (path === '/admin') return Response.redirect(`${url.origin}${(env.BASE_PATH || '').replace(/\/$/, '')}/admin/${url.search}`, 301);
     if (!path.startsWith('/api/') && path !== '/api') {
