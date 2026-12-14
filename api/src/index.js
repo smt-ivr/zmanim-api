@@ -1,11 +1,6 @@
 // Entry point. Every API path lives under /api; anything else is the admin UI (static assets).
 import { handle as ivrSafed } from '../../ivr-safed/src/index.js';
 import { handle as ivrMinutes } from '../../ivr-minutes/src/index.js';
-import { handle as ivrAi } from '../../ivr-ai/src/index.js';
-import { handleEmail as ivrAiEmail } from '../../ivr-ai/src/email.js';
-import { setMailer as setAiMailer } from '../../ivr-ai/src/reports.js';
-import PostalMime from './vendor/postal-mime/postal-mime.js';
-import { mailReady, sendMailAs } from './mail.js';
 import { authenticate, cleanup, requireAdmin, requirePerm, requireSuper } from './auth.js';
 import { HttpError, errorResponse, json } from './http.js';
 import { Router } from './router.js';
@@ -202,35 +197,25 @@ function stripBase(env, url) {
   return { path: url.pathname };
 }
 
-// The AI line sends its own mail (files to a client, messages to the admin) through the host's mail service.
-setAiMailer(async (env, mail) => {
-  if (!(await mailReady(env))) throw new Error('שליחת מיילים לא מוגדרת באתר');
-  await sendMailAs(env, { fromName: 'שיחה עם AI', fromLocal: 'ai', ...mail });
-});
-
-/** Did the mail pass the sender checks (DKIM or DMARC pass for the sender's domain)? A From line alone can be forged. */
-function mailAuthOk(message, from) {
-  const domain = String(from).split('@')[1] || '';
-  const res = [message.headers.get('authentication-results'), message.headers.get('arc-authentication-results')].filter(Boolean).join(';').toLowerCase();
-  if (!domain || !res) return false;
-  return new RegExp(`dmarc=pass[^;]*header\\.from=${domain.replace(/\./g, '\\.')}`).test(res) || new RegExp(`dkim=pass[^;]*header\\.(d|i)=@?${domain.replace(/\./g, '\\.')}`).test(res);
+// The AI line moved to its own project (smti.uk/ai, repository smt-ivr/ai). Its old address keeps working:
+// the phone line and the API are passed on as they are (Yemot does not follow redirects); the page says it moved,
+// with a link to the new address.
+const AI_HOME = 'https://smti.uk/ai';
+async function movedAi(request, sub, url) {
+  const target = `${AI_HOME}${sub || '/'}${url.search}`;
+  if (sub === '/talk' || sub.startsWith('/api/')) return fetch(new Request(target, request));
+  return new Response(MOVED_PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' } });
 }
-
-/** Mail for the AI line: parsed here (the host's mail parser), answered through the host's mail service. */
-async function aiMail(message, env, ctx) {
-  const auto = (message.headers.get('auto-submitted') || 'no').toLowerCase() !== 'no' || /bulk|junk|auto_reply|list/i.test(message.headers.get('precedence') || '');
-  if (auto || message.rawSize > 30_000_000) return;
-  const p = await PostalMime.parse(message.raw);
-  const from = String(p.from?.address || message.from || '').toLowerCase();
-  if (!from || /^(mailer-daemon|postmaster|no-?reply)@/i.test(from) || /^ai@/i.test(from)) return;
-  // the AI line's own sender, name and design (not the prayer-times site's)
-  const reply = async (mail) => {
-    if (!(await mailReady(env))) return;
-    await sendMailAs(env, { fromName: 'שיחה עם AI', fromLocal: 'ai', ...mail });
-  };
-  const result = await ivrAiEmail(env, { from, subject: p.subject || '', text: p.text || '', messageId: p.messageId || '', inReplyTo: p.inReplyTo || '', references: p.references || '', authOk: mailAuthOk(message, from), attachments: p.attachments || [] }, { reply, ctx });
-  console.log('[ai-mail]', from, result.status, result.detail);
-}
+const MOVED_PAGE = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>שיחה עם AI עבר לכתובת חדשה</title>
+<style>:root{--bg:#eef4f5;--card:#fff;--ink:#13232a;--muted:#5f7880;--accent:#0f7a8a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1220;--card:#171b2e;--ink:#e8eaf3;--muted:#8f97b0;--accent:#4fd1e0}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Segoe UI","Noto Sans Hebrew",Arial,sans-serif;padding:16px;box-sizing:border-box}
+.c{background:var(--card);border-radius:18px;padding:32px 28px;max-width:440px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.08)}
+h1{font-size:22px;margin:0 0 8px}p{color:var(--muted);margin:0 0 22px}code{direction:ltr;display:inline-block}
+a{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:12px 26px;border-radius:12px;font-weight:700}</style></head>
+<body><div class="c"><h1>&#10022; שיחה עם AI עבר לכתובת חדשה</h1><p>ממשק הניהול נמצא עכשיו ב-<code>smti.uk/ai</code>. כדאי לעדכן את הסימניה.</p>
+<a href="${AI_HOME}/">מעבר לכתובת החדשה</a></div></body></html>`;
 
 export default {
   async fetch(request, env, ctx) {
@@ -242,8 +227,8 @@ export default {
     if (path === '/ivr-safed' || path.startsWith('/ivr-safed/')) return ivrSafed(request);
     // Separate project living in /ivr-minutes (own folder and minutes_* tables): minutes added by phone, with its own admin page.
     if (path === '/ivr-minutes' || path.startsWith('/ivr-minutes/')) return ivrMinutes(request, env, path.slice('/ivr-minutes'.length));
-    // Separate project living in /ivr-ai (own folder and ai_* tables): questions to Google Gemini by phone, with its own admin page.
-    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return ivrAi(request, env, path.slice('/ivr-ai'.length), ctx);
+    // The AI line, now its own project at smti.uk/ai: the old address passes on to it.
+    if (path === '/ivr-ai' || path.startsWith('/ivr-ai/')) return movedAi(request, path.slice('/ivr-ai'.length), url);
 
     if (path === '/admin') return Response.redirect(`${url.origin}${(env.BASE_PATH || '').replace(/\/$/, '')}/admin/${url.search}`, 301);
     if (!path.startsWith('/api/') && path !== '/api') {
@@ -277,11 +262,11 @@ export default {
   },
 
   // Cloudflare Email Routing: mail to the inbound address (e.g. zmanim@smti.uk) becomes a chat message.
-  // Mail to ai@<domain> goes to the AI line (audio files to Yemot extensions); everything else to the chat.
+  // (Mail to ai@<domain> is routed to the AI line's own Worker.)
   async email(message, env, ctx) {
     try {
-      if (/^ai@/i.test(String(message.to || ''))) await aiMail(message, env, ctx);
-      else await handleEmail(message, env);
+      if (/^ai@/i.test(String(message.to || ''))) { console.error('[email] ai@ mail reached zmanim: route it to the ai Worker'); return; }
+      await handleEmail(message, env);
     } catch (err) { console.error('[email]', err?.stack || err); }
   },
 };
