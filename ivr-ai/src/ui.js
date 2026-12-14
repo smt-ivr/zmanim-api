@@ -191,6 +191,23 @@ textarea{width:100%;resize:vertical;line-height:1.6}
 .dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--muted)}
 .dot.ok{background:var(--ok)}.dot.bad{background:var(--danger)}
 @media (max-width:700px){.msg{padding-inline:14px}.bubble{max-width:95%}}
+.filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;width:100%}
+.filters select{max-width:100%}
+.conv{display:flex;gap:12px;padding:13px 18px;border-bottom:1px solid var(--line-2);cursor:pointer;align-items:flex-start;transition:background .12s}
+.conv:hover{background:var(--panel-2)}
+.conv:last-child{border-bottom:0}
+.av{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;flex:none}
+.conv-b{flex:1;min-width:0}
+.conv-m{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-bottom:3px}
+.conv-t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-l{color:var(--muted);font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+.conv-side{font-size:12.5px;color:var(--muted);white-space:nowrap;display:flex;flex-direction:column;gap:5px;align-items:flex-end}
+.thread{padding:16px 18px}
+.turn-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.bubble.q .turn-tools{color:inherit;opacity:.85}
+.bubble.q .btn{background:rgba(255,255,255,.16);border-color:transparent;color:inherit}
+.sys-line{align-self:center;font-size:12.5px;color:var(--muted);background:var(--line-2);border-radius:999px;padding:3px 12px;display:flex;gap:6px;align-items:center}
+@media (max-width:700px){.conv{padding-inline:14px}.conv-side{display:none}.thread{padding-inline:12px}}
 </style>
 </head>
 <body>
@@ -237,12 +254,20 @@ const PATHS = {
   key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3 3.2M13.2 12.7L4 22M7 19l2 2M9 17l2 2',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4', info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
+  phone: 'M6.5 3h3l1.5 4.5-2 1.5a11 11 0 0 0 6 6l1.5-2 4.5 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5a2 2 0 0 1 2-2z',
+  mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
+  alert: 'M12 3l9.5 17h-19zM12 10v4M12 17.5v.01',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5v.01',
+  send: 'M8 5v14l11-7z',
+  x: 'M6 6l12 12M18 6L6 18',
+  bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
+  back: 'M9 6l6 6-6 6',
   reset: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5', alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
 };
 const ic = (n, extra = '') => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"' + extra + '><path d="' + PATHS[n] + '"/></svg>';
 
 let token = store.get('ai_token');
-const state = { tab: store.get('ai_tab') || 'home', q: '', status: 'all', phone: '', offset: 0, pq: '', pfilter: 'all' };
+const state = { tab: store.get('ai_tab') || 'home', q: '', status: 'all', phone: '', offset: 0, via: 'all', conv: '', pq: '', pfilter: 'all' };
 const PER_OPTS = [['day', 'ביום'], ['week', 'בשבוע (מיום ראשון)'], ['month', 'בחודש'], ['ever', 'בכל הזמן'], ['rolling', 'בפרק זמן מתגלגל']];
 const STATUS = { default: ['רגיל', ''], allowed: ['מורשה', 'ok'], blocked: ['חסום', 'danger'] };
 
@@ -327,6 +352,7 @@ const TABS = [
   ['home', 'סקירה', 'home'],
   ['messages', 'שיחות', 'chat'],
   ['reports', 'פניות', 'alert'],
+  ['tzintuk', 'צינתוקים', 'bell'],
   ['phones', 'לקוחות', 'users'],
   ['groups', 'קבוצות', 'shield'],
   ['rules', 'הגבלות והנחיות', 'shield'],
@@ -357,7 +383,7 @@ function showTab(tab) {
   state.tab = tab; store.set('ai_tab', tab);
   $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
-  ({ home: viewHome, messages: viewMessages, reports: viewReports, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
+  ({ home: viewHome, messages: viewMessages, reports: viewReports, tzintuk: viewTzintuk, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
 }
 
 const phoneLabel = (phone, name) => '<span class="phone">' + esc(phone) + '</span>' + (name ? ' <span class="muted small">' + esc(name) + '</span>' : '');
@@ -441,26 +467,154 @@ async function viewHome() {
   wireMsgs($('#main'), viewHome);
 }
 
-// ------------------------------------------------------------------ messages
+// ------------------------------------------------------------------ conversations
+const VIA = { phone: ['טלפון', 'phone', 't-accent'], email: ['מייל', 'mail', 't-gold'] };
+const span = (a, b) => { const d = Math.max(0, b - a); return d < 60 ? '' : d < 3600 ? Math.round(d / 60) + ' דק׳' : (d / 3600).toFixed(1) + ' שע׳'; };
 async function viewMessages() {
+  if (state.conv) return viewThread(state.conv);
   const qs = new URLSearchParams({ offset: state.offset });
   if (state.q) qs.set('q', state.q);
   if (state.phone) qs.set('phone', state.phone);
-  if (state.status !== 'all') qs.set('status', state.status);
-  const r = await api('messages?' + qs);
+  if (state.via !== 'all') qs.set('via', state.via);
+  if (state.status === 'error') qs.set('status', 'error');
+  const [r, clients] = await Promise.all([api('conversations?' + qs), api('conversations/clients').catch(() => [])]);
   const main = $('#main');
-  main.innerHTML = '<div class="card"><div class="card-h"><div class="search">' + ic('search') + '<input id="mq" placeholder="חיפוש בשאלות, בתשובות או לפי מספר" value="' + esc(state.q) + '"></div>' +
-    '<div class="seg">' + [['all', 'הכל'], ['ok', 'נענו'], ['error', 'תקלות']].map(([k, t]) => '<button data-st="' + k + '"' + (state.status === k ? ' class="on"' : '') + '>' + t + '</button>').join('') + '</div>' +
-    (state.phone ? '<span class="chip accent">' + esc(state.phone) + ' <button class="link" id="unph">' + ic('x', ' style="width:12px;height:12px"') + '</button></span>' : '') +
-    '</div>' + (r.rows.length ? r.rows.map((m) => msgItem(m, { del: true })).join('') : '<div class="empty">' + ic('chat') + 'לא נמצאו שאלות</div>') +
-    (r.total > 50 ? '<div class="pager"><span>' + num(state.offset + 1) + '–' + num(Math.min(state.offset + 50, r.total)) + ' מתוך ' + num(r.total) + '</span><span class="row">' +
-      '<button class="btn sm" id="prev"' + (state.offset ? '' : ' disabled') + '>הקודם</button><button class="btn sm" id="next"' + (state.offset + 50 < r.total ? '' : ' disabled') + '>הבא</button></span></div>' : '') + '</div>';
+  const cur = clients.find((c) => c.phone === state.phone);
+  main.innerHTML = '<div class="card"><div class="card-h"><div class="filters">' +
+    '<div class="search">' + ic('search') + '<input id="mq" placeholder="חיפוש בשיחות: מילה, שם או מספר" value="' + esc(state.q) + '"></div>' +
+    '<select id="mcl"><option value="">כל הלקוחות</option>' + clients.map((c) => '<option value="' + esc(c.phone) + '"' + (c.phone === state.phone ? ' selected' : '') + '>' +
+      esc((c.name ? c.name + ' · ' : '') + c.phone) + ' (' + c.convs + ')</option>').join('') + (state.phone && !cur ? '<option selected value="' + esc(state.phone) + '">' + esc(state.phone) + '</option>' : '') + '</select>' +
+    '<div class="seg">' + [['all', 'הכל'], ['phone', 'טלפון'], ['email', 'מייל']].map(([k, t]) => '<button data-via="' + k + '"' + (state.via === k ? ' class="on"' : '') + '>' + t + '</button>').join('') + '</div>' +
+    '<div class="seg">' + [['all', 'כל השיחות'], ['error', 'עם תקלות']].map(([k, t]) => '<button data-st="' + k + '"' + ((state.status === 'error' ? 'error' : 'all') === k ? ' class="on"' : '') + '>' + t + '</button>').join('') + '</div>' +
+    '</div></div>' +
+    (cur ? '<div class="msg"><div class="msg-h">' + ic('users') + ' <b style="color:var(--ink)">' + esc(cur.name || cur.phone) + '</b> ' + phoneLabel(cur.phone) + '<span>' + num(cur.convs) + ' שיחות' + (cur.mails ? ', מהן ' + num(cur.mails) + ' שאלות במייל' : '') + '</span><span>אחרונה ' + ago(cur.last) + '</span><span class="grow"></span>' +
+      '<button class="btn sm" data-phone="' + esc(cur.phone) + '">' + ic('edit') + ' כרטיס הלקוח</button></div></div>' : '') +
+    (r.rows.length ? r.rows.map((c) => {
+      const v = VIA[c.via];
+      return '<div class="conv" data-conv="' + esc(c.k) + '"><div class="av ' + v[2] + '">' + ic(v[1]) + '</div><div class="conv-b">' +
+        '<div class="conv-m"><b style="color:var(--ink)">' + esc(c.name || c.phone) + '</b>' + (c.name ? phoneLabel(c.phone) : '') + '<span>·</span><span>' + v[0] + '</span>' +
+        (c.errors ? '<span class="chip danger">' + c.errors + ' תקלות</span>' : '') + (c.hidden ? '<span class="chip warn">נמחקה מהזיכרון</span>' : '') + (c.recs ? '<span class="chip">' + ic('send', ' style="width:11px;height:11px"') + ' הקלטות</span>' : '') + '</div>' +
+        '<div class="conv-t">' + esc(c.title || '(ללא תוכן)') + '</div><div class="conv-l">' + esc(c.last) + '</div></div>' +
+        '<div class="conv-side"><span>' + ago(c.last_at) + '</span><span class="chip accent">' + c.n + ' שאלות</span>' + (span(c.first_at, c.last_at) ? '<span>' + span(c.first_at, c.last_at) + '</span>' : '') + '</div></div>';
+    }).join('') : '<div class="empty">' + ic('chat') + 'לא נמצאו שיחות</div>') +
+    (r.total > 30 ? '<div class="pager"><span>' + num(state.offset + 1) + '–' + num(Math.min(state.offset + 30, r.total)) + ' מתוך ' + num(r.total) + ' שיחות</span><span class="row">' +
+      '<button class="btn sm" id="prev"' + (state.offset ? '' : ' disabled') + '>הקודם</button><button class="btn sm" id="next"' + (state.offset + 30 < r.total ? '' : ' disabled') + '>הבא</button></span></div>' : '') + '</div>';
   let t;
   $('#mq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); state.offset = 0; viewMessages().then(() => { const i = $('#mq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fail); }, 350); };
+  $('#mcl').onchange = (e) => { state.phone = e.target.value; state.offset = 0; viewMessages().catch(fail); };
+  $$('[data-via]').forEach((b) => { b.onclick = () => { state.via = b.dataset.via; state.offset = 0; viewMessages().catch(fail); }; });
   $$('[data-st]').forEach((b) => { b.onclick = () => { state.status = b.dataset.st; state.offset = 0; viewMessages().catch(fail); }; });
-  if ($('#unph')) $('#unph').onclick = () => { state.phone = ''; state.offset = 0; viewMessages().catch(fail); };
-  if ($('#prev')) { $('#prev').onclick = () => { state.offset = Math.max(0, state.offset - 50); viewMessages().catch(fail); }; $('#next').onclick = () => { state.offset += 50; viewMessages().catch(fail); }; }
+  $$('[data-conv]').forEach((el) => { el.onclick = () => { state.conv = el.dataset.conv; viewMessages().catch(fail); window.scrollTo(0, 0); }; });
+  $$('[data-phone]', main).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
+  if ($('#prev')) { $('#prev').onclick = () => { state.offset = Math.max(0, state.offset - 30); viewMessages().catch(fail); }; $('#next').onclick = () => { state.offset += 30; viewMessages().catch(fail); }; }
+}
+
+const RING = { register: ['ממתין להרשמה', 'warn'], waiting: ['ממתין לסיום', 'gold'], sent: ['נשלח', 'ok'], failed: ['נכשל', 'danger'] };
+async function viewThread(k) {
+  const r = await api('conversations/thread?k=' + encodeURIComponent(k)).catch((e) => { state.conv = ''; throw e; });
+  const m0 = r.rows[0], last = r.rows[r.rows.length - 1], v = VIA[r.via];
+  const main = $('#main');
+  let day = '';
+  const turns = r.rows.map((m) => {
+    const d = fmtDate(m.at).split(',')[0];
+    const sep = d !== day ? '<div class="sys-line">' + esc(d) + '</div>' : '';
+    day = d;
+    return sep + '<div class="bubble q">' + esc(m.question) + '<div class="turn-tools meta"><span>' + fmtDate(m.at).split(',')[1] + '</span>' +
+      (m.speaker ? '<span>· ' + esc(m.speaker) + '</span>' : '') + (m.hidden ? '<span>· נמחקה מהזיכרון</span>' : '') + '<span class="grow"></span>' +
+      (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '">' + ic('send') + ' הקלטה</button>' : '') +
+      '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button></div></div>' +
+      (m.status === 'error' ? '<div class="bubble e">' + esc(m.error || 'תקלה') + '</div>'
+        : '<div class="bubble a">' + esc(m.answer) + '<span class="meta">' + (m.ms ? (m.ms / 1000).toFixed(1) + ' שנ׳ · ' : '') + (m.tokens ? num(m.tokens) + ' טוקנים' : '') + '</span></div>');
+  }).join('');
+  const rings = (r.rings || []).map((x) => '<div class="sys-line">' + ic('bell', ' style="width:13px;height:13px"') + ' צינתוק: ' + (RING[x.status] || [x.status])[0] + (x.what ? ' · ' + esc(x.what) : '') + (x.summary ? ' · ' + esc(x.summary) : '') + '</div>').join('');
+  main.innerHTML = '<div class="card"><div class="card-h"><button class="btn ghost sm" id="back">' + ic('back') + ' לכל השיחות</button>' +
+    '<div class="av ' + v[2] + '" style="width:34px;height:34px">' + ic(v[1]) + '</div><div><b>' + esc(m0.name || m0.phone) + '</b> ' + (m0.name ? phoneLabel(m0.phone) : '') +
+    '<div class="muted small">' + v[0] + ' · ' + fmtDate(m0.at) + (last.at - m0.at >= 60 ? ' · ' + span(m0.at, last.at) : '') + ' · ' + r.rows.length + ' שאלות</div></div><span class="grow"></span>' +
+    '<button class="btn sm" data-phone="' + esc(m0.phone) + '">' + ic('users') + ' כרטיס הלקוח</button>' +
+    '<button class="btn sm" id="allc">' + ic('chat') + ' כל השיחות שלו</button></div>' +
+    (r.resumed_from ? '<div class="msg"><div class="msg-h">' + ic('reset') + ' השיחה הזו ממשיכה שיחה קודמת. <button class="link" id="prevc">לשיחה הקודמת</button></div></div>' : '') +
+    '<div class="thread"><div class="chat">' + turns + rings + '</div></div></div>';
+  $('#back').onclick = () => { state.conv = ''; viewMessages().catch(fail); };
+  $('#allc').onclick = () => { state.conv = ''; state.phone = m0.phone; state.offset = 0; viewMessages().catch(fail); };
+  if ($('#prevc')) $('#prevc').onclick = () => { state.conv = r.resumed_from; viewMessages().catch(fail); };
   wireMsgs(main, () => viewMessages().catch(fail));
+}
+
+// ------------------------------------------------------------------ tzintukim
+// the settings: the AI extension (as learned from calls, checked against its ext.ini in Yemot) and the caller ID
+async function drawTzSettings() {
+  const box = $('#tzs');
+  if (!box) return;
+  const t = await api('tzintuk/settings');
+  const a = t.approved;
+  const opts = a ? [[a.main, 'המספר הראשי של המערכת']].concat(a.secondary.map((n) => [n, 'מספר משני']), a.callerIds.map((n) => [n, 'זיהוי מאושר'])).filter((o) => o[0]) : [];
+  const extState = !t.ai_ext ? '<span class="chip warn">לא ידוע עדיין</span>'
+    : t.ext == null ? '<span class="chip danger">לא נמצא ext.ini בנתיב הזה</span>'
+    : t.ext.is_ai ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' זו שלוחת ה-AI</span>' + (t.ext.title ? ' <span class="muted small">' + esc(t.ext.title) + '</span>' : '')
+    : '<span class="chip danger">השלוחה מסוג ' + esc(t.ext.type || 'לא ידוע') + ', לא שלוחת ה-AI</span>';
+  box.innerHTML = '<div class="card-h"><h3>' + ic('sliders') + ' הגדרות צינתוק</h3>' + (t.system ? '<span class="muted small">מערכת ' + esc(t.system) + '</span>' : '') + '</div><div class="card-b">' +
+    (t.error ? '<div class="note-box danger">' + ic('alert') + '<div>' + esc(t.error) + '</div></div>' : '') +
+    '<div class="grid2"><label class="f">שלוחת ה-AI במערכת<input id="tzExt" dir="ltr" value="' + esc(t.ai_ext) + '" placeholder="למשל 5"></label>' +
+    '<label class="f">הזיהוי שממנו יוצא הצינתוק<select id="tzCaller"><option value="">ברירת המחדל של המערכת</option>' +
+      opts.map((o) => '<option value="' + esc(o[0]) + '"' + (o[0] === t.caller_id ? ' selected' : '') + '>' + esc(o[0]) + ' · ' + o[1] + '</option>').join('') +
+      (t.caller_id && !opts.some((o) => o[0] === t.caller_id) ? '<option value="' + esc(t.caller_id) + '" selected>' + esc(t.caller_id) + ' (לא נמצא ברשימה המאושרת)</option>' : '') + '</select></label></div>' +
+    '<div class="row" style="gap:10px;margin-top:10px;align-items:center">' + extState + '</div>' +
+    '<p class="hint">השלוחה נלמדת אוטומטית מכל שיחה שנכנסת, ואפשר לתקן אותה כאן. הבדיקה קוראת את ה-ext.ini שלה בימות המשיח. הזיהויים ברשימה הם אלה שמאושרים במערכת להוצאת שיחות' + (a ? ' (' + opts.length + ')' : '') + '. צינתוק שיוצא מהמספר של קו ה-AI מאפשר לחזור אליו בלחיצה.</p>' +
+    '<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary sm" id="tzSave">' + ic('check') + ' שמירה</button></div></div>';
+  $('#tzSave').onclick = async () => {
+    try { await api('tzintuk/settings', { method: 'PUT', body: { ai_ext: $('#tzExt').value.trim(), caller_id: $('#tzCaller').value } }); toast('נשמר'); drawTzSettings().catch(fail); } catch (e) { fail(e); }
+  };
+}
+
+async function viewTzintuk() {
+  const r = await api('tzintuk');
+  const main = $('#main');
+  const sent = r.rows.filter((x) => x.status === 'sent').length, failed = r.rows.filter((x) => x.status === 'failed').length;
+  const warn = [];
+  if (!r.has_token) warn.push('<div class="note-box danger">' + ic('alert') + '<div>לשלוחת ה-AI לא הוגדר טוקן של ימות המשיח, ולכן אי אפשר לשלוח צינתוקים. מגדירים אותו בלשונית "חיבור והגדרות".</div></div>');
+  if (!r.ai_ext) warn.push('<div class="note-box gold">' + ic('info') + '<div>עדיין לא ידוע איפה שלוחת ה-AI במערכת. זה נלמד אוטומטית מהשיחה הראשונה שנכנסת לשלוחה.</div></div>');
+  main.innerHTML = warn.join('') + '<div class="note-box info">' + ic('info') + '<div>מתקשר שאומר "תצנתק לי כשזה מוכן" מקבל צינתוק חינמי כשמוזיקה או עבודה ברקע מסתיימת. לכל טלפון יש רשימת צינתוקים משלו בשם הטלפון. מי שלא רשום עובר פעם אחת לשלוחת הרשמה (' + esc(r.ai_ext ? r.ai_ext + '/99/' : '99/') + 'הטלפון), מקיש 1 וחוזר לשלוחת ה-AI.</div></div>' +
+    '<div class="stats">' +
+    '<div class="stat"><div class="ico t-accent">' + ic('bell') + '</div><div><b>' + num(r.rows.length) + '</b><span>בקשות לצינתוק</span></div></div>' +
+    '<div class="stat"><div class="ico t-ok">' + ic('check') + '</div><div><b>' + num(sent) + '</b><span>נשלחו</span></div></div>' +
+    '<div class="stat"><div class="ico t-danger">' + ic('alert') + '</div><div><b>' + num(failed) + '</b><span>תקלות</span></div></div>' +
+    '<div class="stat"><div class="ico t-gold">' + ic('users') + '</div><div><b>' + num(r.phones.length) + '</b><span>טלפונים שביקשו</span></div></div></div>' +
+    '<div class="card" id="tzs"><div class="card-b"><div class="skel"></div></div></div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('users') + ' מי ביקש ומי רשום</h3><span class="grow"></span><button class="btn sm" id="chk">' + ic('reset') + ' בדיקת הרשמה בימות המשיח</button></div>' +
+    (r.phones.length ? '<div class="table-wrap"><table><thead><tr><th>לקוח</th><th>רשום לרשימה</th><th>בקשות</th><th>נשלחו</th><th>תקלות</th><th class="hide-sm">שלוחת הרשמה</th><th>אחרון</th><th></th></tr></thead><tbody>' + r.phones.map((p) =>
+      '<tr><td><button class="link" data-phone="' + esc(p.phone) + '">' + phoneLabel(p.phone, p.name) + '</button></td><td data-reg="' + esc(p.phone) + '"><span class="muted small">לא נבדק</span></td>' +
+      '<td>' + num(p.asked) + '</td><td>' + num(p.sent) + '</td><td>' + (p.failed ? '<span class="chip danger">' + num(p.failed) + '</span>' : '0') + '</td>' +
+      '<td class="hide-sm" dir="ltr">' + esc(p.register_path) + '</td><td>' + ago(p.last) + '</td>' +
+      '<td><button class="btn ghost sm" data-test="' + esc(p.phone) + '" title="שליחת צינתוק לבדיקה">' + ic('bell') + ' צינתוק בדיקה</button></td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty">' + ic('bell') + 'עדיין אף אחד לא ביקש צינתוק</div>') + '</div>' +
+    '<div class="card"><div class="card-h"><h3>' + ic('week') + ' יומן צינתוקים</h3></div>' +
+    (r.rows.length ? r.rows.map((x) => '<div class="msg"><div class="msg-h"><span class="chip ' + (RING[x.status] || ['', ''])[1] + '">' + (RING[x.status] || [x.status])[0] + '</span>' +
+      '<button class="link" data-phone="' + esc(x.phone) + '">' + phoneLabel(x.phone, x.name) + '</button><span>ביקש ' + fmtDate(x.at) + '</span>' + (x.sent_at ? '<span>· נשלח ' + fmtDate(x.sent_at) + '</span>' : '') +
+      (x.status === 'sent' ? (x.told ? '<span class="chip">נאמר לו בשיחה הבאה</span>' : '<span class="chip gold">עוד לא חזר</span>') : '') + '<span class="grow"></span>' +
+      (x.call_id ? '<button class="btn ghost sm" data-cv="' + esc(x.call_id) + '">' + ic('chat') + ' השיחה</button>' : '') +
+      '<button class="btn ghost icon sm" data-tdel="' + x.id + '" title="מחיקה">' + ic('trash') + '</button></div>' +
+      (x.what ? '<div class="msg-q">' + esc(x.what) + '</div>' : '') + (x.summary ? '<div class="msg-a' + (x.status === 'failed' ? ' err' : '') + '">' + esc(x.summary) + '</div>' : '') + '</div>').join('')
+      : '<div class="empty">' + ic('week') + 'אין רשומות</div>') + '</div>';
+  drawTzSettings().catch(fail);
+  $$('[data-phone]', main).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
+  $$('[data-cv]', main).forEach((b) => { b.onclick = () => { state.conv = b.dataset.cv; showTab('messages'); }; });
+  $$('[data-tdel]', main).forEach((b) => { b.onclick = async () => { try { await api('tzintuk/' + b.dataset.tdel, { method: 'DELETE' }); toast('נמחק'); viewTzintuk().catch(fail); } catch (e) { fail(e); } }; });
+  $$('[data-test]', main).forEach((b) => { b.onclick = async () => {
+    b.disabled = true;
+    try { await api('tzintuk/test', { method: 'POST', body: { phone: b.dataset.test } }); toast('הצינתוק נשלח'); } catch (e) { fail(e); }
+    b.disabled = false;
+  }; });
+  if ($('#chk')) $('#chk').onclick = async () => {
+    $('#chk').disabled = true;
+    try {
+      const reg = await api('tzintuk/registered');
+      $$('[data-reg]', main).forEach((td) => {
+        const v = reg[td.dataset.reg];
+        td.innerHTML = v === true ? '<span class="chip ok">רשום</span>' : v === false ? '<span class="chip warn">לא רשום</span>' : '<span class="chip danger">לא נבדק</span>';
+      });
+    } catch (e) { fail(e); }
+    $('#chk').disabled = false;
+  };
 }
 
 // ------------------------------------------------------------------ phones
@@ -566,7 +720,7 @@ async function openPhone(phone) {
     } catch (e) { $('#perr').textContent = e.message; }
   };
   if (!phone) return;
-  $('#pmsgs').onclick = () => { d.close(); state.phone = phone; state.offset = 0; state.q = ''; showTab('messages'); };
+  $('#pmsgs').onclick = () => { d.close(); state.phone = phone; state.offset = 0; state.q = ''; state.conv = ''; showTab('messages'); };
   $('#preset').onclick = async () => {
     if (!(await ask({ title: 'איפוס המונה', text: 'מעכשיו המספר יכול לשאול שוב את כל המכסה. השאלות הקודמות נשארות בהיסטוריה.', ok: 'איפוס' }))) return;
     try { await api('phones/' + encodeURIComponent(phone) + '/reset', { method: 'POST' }); toast('המונה אופס'); openPhone(phone); if (state.tab === 'phones') viewPhones().catch(fail); } catch (e) { fail(e); }
@@ -711,8 +865,23 @@ async function viewRules() {
     '<div class="section-t">' + ic('chat') + ' מה שומעים בטלפון</div><div class="grid2">' +
     '<label class="f">פתיח בתחילת השיחה<input name="greeting" maxlength="500" value="' + esc(c.greeting) + '"></label>' +
     '<label class="f">אחרי כל תשובה<input name="nextPrompt" maxlength="500" value="' + esc(c.nextPrompt) + '"></label>' +
-    '</div></div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button><span class="muted small">שינוי חל מהשיחה הבאה</span></div></form>';
+    '</div>' +
+    '<div class="section-t">' + ic('ban') + ' מיילים מכתובות לא רשומות</div><div class="grid2">' +
+    '<label class="f">מה עונים לכתובת שאינה של לקוח<select name="mailUnknown"><option value="reply"' + (c.mailUnknown !== 'silent' ? ' selected' : '') + '>תשובה קבועה שהכתובת לא רשומה</option><option value="silent"' + (c.mailUnknown === 'silent' ? ' selected' : '') + '>לא עונים בכלל</option></select></label>' +
+    sw('mailUnknownVerified', c.mailUnknownVerified !== false, 'לענות רק לשולח מאומת', 'מייל שלא עבר אימות (DKIM/DMARC) לא מקבל תשובה, כדי לא לשלוח מיילים למי שזייפו את הכתובת שלו') +
+    '</div><label class="f">התשובה לכתובת לא רשומה<textarea name="mailUnknownText" rows="2" maxlength="1000">' + esc(c.mailUnknownText || '') + '</textarea></label>' +
+    '<p class="hint">מייל מכתובת שאינה משויכת ללקוח לא נשלח ל-Gemini בכלל ולא עולה כסף. משייכים כתובת ללקוח בלשונית "לקוחות".</p>' +
+    '<div class="section-t">' + ic('shield') + ' הגנה מהצפה במייל</div><div class="grid2">' +
+    '<label class="f">על מי חלה ההגבלה<select name="mailFloodScope"><option value="unknown"' + (c.mailFloodScope !== 'all' ? ' selected' : '') + '>רק כתובות לא רשומות (וכתובת לקוח שלא אומתה)</option><option value="all"' + (c.mailFloodScope === 'all' ? ' selected' : '') + '>כל השולחים, חוץ ממנהל מאומת</option></select></label>' +
+    '<label class="f">יותר מכמה מיילים (0 = בלי הגבלה)<input name="mailFloodMax" type="number" min="0" max="1000" value="' + c.mailFloodMax + '"></label>' +
+    '<label class="f">בתוך כמה דקות<input name="mailFloodMin" type="number" min="1" max="10080" value="' + c.mailFloodMin + '"></label>' +
+    '<label class="f">חסימה לכמה שעות<input name="mailBlockHours" type="number" min="1" max="720" value="' + c.mailBlockHours + '"></label>' +
+    '</div><label class="f">ההודעה בזמן החסימה ({hours} = מספר השעות)<textarea name="mailBlockText" rows="2" maxlength="1000">' + esc(c.mailBlockText || '') + '</textarea></label>' +
+    '<p class="hint">כתובת שעוברת את המספר נחסמת: היא מקבלת את ההודעה הזו פעם אחת, ועד סוף החסימה לא עונים לה בכלל. את החסימות הפעילות רואים ומשחררים למטה.</p>' +
+    '</div><div class="save-bar"><button class="btn primary">' + ic('check') + ' שמירה</button><span class="muted small">שינוי חל מהשיחה הבאה</span></div></form>' +
+    '<div class="card" id="mg"></div>';
   wirePer(main);
+  drawMailGuard().catch(fail);
   $('#defi').onclick = () => { $('[name=instructions]').value = defaults.instructions; };
   $('#rf').onsubmit = async (e) => {
     e.preventDefault();
@@ -721,10 +890,44 @@ async function viewRules() {
       await api('config', { method: 'PUT', body: {
         enabled: f.has('enabled'), access: f.get('access'), adminPhones: String(f.get('adminPhones') || '').split(/[\s,;]+/).filter(Boolean), adminName: f.get('adminName') || '', maxQ: f.get('maxQ'), per: readPer(main, 'gper'), perCall: f.get('perCall'), sayRemaining: f.has('sayRemaining'),
         instructions: f.get('instructions'), topics: f.get('topics') || '', allowService: f.has('allowService'), greeting: f.get('greeting'), nextPrompt: f.get('nextPrompt'),
+        mailUnknown: f.get('mailUnknown'), mailUnknownVerified: f.has('mailUnknownVerified'), mailUnknownText: f.get('mailUnknownText') || '',
+        mailFloodScope: f.get('mailFloodScope'), mailFloodMax: f.get('mailFloodMax'), mailFloodMin: f.get('mailFloodMin'), mailBlockHours: f.get('mailBlockHours'), mailBlockText: f.get('mailBlockText') || '',
       } });
       toast('נשמר');
     } catch (err) { fail(err); }
   };
+}
+
+// the mail guard: blocks in force, and the unknown addresses that wrote lately
+async function drawMailGuard() {
+  const box = $('#mg');
+  if (!box) return;
+  const g = await api('mail-guard');
+  const left = (u) => { const h = Math.max(0, u - g.now) / 3600; return h >= 1 ? 'עוד ' + Math.ceil(h) + ' שע׳' : 'עוד ' + Math.max(1, Math.ceil(h * 60)) + ' דק׳'; };
+  const blocked = new Set(g.blocks.map((b) => b.addr));
+  box.innerHTML = '<div class="card-h"><h3>' + ic('ban') + ' מיילים חסומים ושולחים לא רשומים</h3></div><div class="card-b">' +
+    '<div class="section-t">חסומים עכשיו</div>' +
+    (g.blocks.length ? '<div class="table-wrap"><table><thead><tr><th>כתובת</th><th>מיילים</th><th>נחסם</th><th>החסימה</th><th></th></tr></thead><tbody>' + g.blocks.map((b) =>
+      '<tr><td dir="ltr">' + esc(b.addr) + (b.known ? ' <span class="chip">לקוח</span>' : '') + '</td><td>' + num(b.hits) + '</td><td>' + ago(b.at) + '</td><td>' + left(b.until) + '</td>' +
+      '<td><button class="btn sm" data-unblock="' + esc(b.addr) + '">' + ic('check') + ' שחרור</button></td></tr>').join('') + '</tbody></table></div>'
+      : '<p class="muted small">אין חסימות פעילות.</p>') +
+    '<div class="grid2" style="margin-top:10px"><label class="f">חסימה ידנית של כתובת<input id="mgAddr" dir="ltr" placeholder="name@example.com"></label>' +
+    '<label class="f">לכמה שעות<input id="mgHours" type="number" min="1" max="87600" placeholder="ברירת המחדל"></label></div>' +
+    '<button class="btn sm" id="mgBlock">' + ic('ban') + ' חסימה</button>' +
+    '<div class="section-t">כתובות לא רשומות שכתבו (30 יום)</div>' +
+    (g.unknown.length ? '<div class="table-wrap"><table><thead><tr><th>כתובת</th><th>מיילים</th><th>אחרון</th><th>נושא</th><th></th></tr></thead><tbody>' + g.unknown.map((u) =>
+      '<tr><td dir="ltr">' + esc(u.addr) + '</td><td>' + num(u.n) + '</td><td>' + ago(u.last) + '</td><td>' + esc(u.subject || '') + '</td>' +
+      '<td>' + (blocked.has(u.addr) ? '<span class="chip warn">חסום</span>' : '<button class="btn ghost sm" data-block="' + esc(u.addr) + '">' + ic('ban') + ' חסימה</button>') + '</td></tr>').join('') + '</tbody></table></div>'
+      : '<p class="muted small">לא כתבו כתובות לא רשומות.</p>') +
+    '<p class="hint">כדי לתת לכתובת גישה, מוסיפים אותה ללקוח בלשונית "לקוחות".</p></div>';
+  const block = async (addr, hours) => {
+    try { await api('mail-guard/block', { method: 'POST', body: { addr: addr, hours: hours || undefined } }); toast('נחסם'); drawMailGuard().catch(fail); } catch (e) { fail(e); }
+  };
+  $$('[data-unblock]', box).forEach((b) => { b.onclick = async () => {
+    try { await api('mail-guard/' + encodeURIComponent(b.dataset.unblock), { method: 'DELETE' }); toast('שוחרר'); drawMailGuard().catch(fail); } catch (e) { fail(e); }
+  }; });
+  $$('[data-block]', box).forEach((b) => { b.onclick = () => block(b.dataset.block); });
+  $('#mgBlock').onclick = () => block(String($('#mgAddr').value || '').trim(), Number($('#mgHours').value) || 0);
 }
 
 // ------------------------------------------------------------------ test

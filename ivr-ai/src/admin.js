@@ -10,6 +10,8 @@ import { closeBrowser } from './browser.js';
 import { cleanRules, discardDrafts, draftAudio, publishDrafts } from './drafts.js';
 import { clientSystemIds } from './files.js';
 import { closeReport, listReports } from './reports.js';
+import { blockMail, mailGuardList, unblockMail } from './mailguard.js';
+import { aiExtension, approvedCallerIds, readExtIni, isRegistered, registerPath, sendTzintuk, tzintukCaller } from './tzintuk.js';
 import { forgetJar } from './web.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 
@@ -160,6 +162,103 @@ const ROUTES = [
     const rows = await all(env, `SELECT m.*, p.name FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ${w} ORDER BY m.id DESC LIMIT 50 OFFSET ?`, ...params, offset);
     return json({ total, rows });
   }],
+  // Conversations: the questions grouped by conversation (a call, or a mail thread), newest first.
+  ['GET', /^conversations$/, async (env, req, url) => {
+    const sp = url.searchParams;
+    const phone = sp.get('phone') ? phoneParam(sp.get('phone')) : null;
+    const q = (sp.get('q') || '').trim();
+    const via = sp.get('via');
+    const offset = Math.max(0, Number(sp.get('offset')) || 0);
+    const where = [], params = [];
+    if (phone) { where.push('m.phone = ?'); params.push(phone); }
+    if (via === 'email') where.push(`m.call_id LIKE 'mail:%'`);
+    if (via === 'phone') where.push(`m.call_id NOT LIKE 'mail:%'`);
+    if (q) { where.push('COALESCE(m.conv, m.call_id) IN (SELECT COALESCE(x.conv, x.call_id) FROM ai_messages x LEFT JOIN ai_phones y ON y.phone = x.phone WHERE x.question LIKE ? OR x.answer LIKE ? OR x.phone LIKE ? OR y.name LIKE ?)'); params.push(...Array(4).fill(`%${q}%`)); }
+    const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const having = sp.get('status') === 'error' ? `HAVING SUM(m.status = 'error') > 0` : '';
+    const grouped = `SELECT COALESCE(m.conv, m.call_id) AS k, m.phone, MAX(p.name) AS name, MIN(m.at) AS first_at, MAX(m.at) AS last_at, COUNT(*) AS n,
+      SUM(m.status = 'error') AS errors, MAX(COALESCE(m.hidden, 0)) AS hidden, MIN(m.id) AS first_id, MAX(m.id) AS last_id, SUM(m.rec IS NOT NULL) AS recs
+      FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone ${w} GROUP BY k ${having}`;
+    const total = (await first(env, `SELECT COUNT(*) AS n FROM (${grouped})`, ...params)).n;
+    const rows = await all(env, `${grouped} ORDER BY last_at DESC, last_id DESC LIMIT 30 OFFSET ?`, ...params, offset);
+    if (rows.length) {
+      const ids = rows.flatMap((r) => [r.first_id, r.last_id]);
+      const texts = Object.fromEntries((await all(env, `SELECT id, question, answer, status, error FROM ai_messages WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)).map((x) => [x.id, x]));
+      for (const r of rows) {
+        r.via = String(r.k).startsWith('mail:') ? 'email' : 'phone';
+        r.title = String(texts[r.first_id]?.question || '').slice(0, 160);
+        const last = texts[r.last_id];
+        r.last = String(last?.status === 'error' ? `תקלה: ${last.error || ''}` : last?.answer || '').slice(0, 200);
+      }
+    }
+    return json({ total, rows });
+  }],
+  // The clients who talked, for the filter: by name, with how many conversations and when last.
+  ['GET', /^conversations\/clients$/, async (env) => json(await all(env, `SELECT m.phone, MAX(p.name) AS name, COUNT(DISTINCT COALESCE(m.conv, m.call_id)) AS convs,
+    SUM(m.call_id LIKE 'mail:%') AS mails, MAX(m.at) AS last FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone GROUP BY m.phone ORDER BY last DESC LIMIT 500`))],
+  // One conversation, in order; with the conversation it continues (a resumed one) and its tzintukim.
+  ['GET', /^conversations\/thread$/, async (env, req, url) => {
+    const k = url.searchParams.get('k') || '';
+    const rows = await all(env, `SELECT m.*, p.name FROM ai_messages m LEFT JOIN ai_phones p ON p.phone = m.phone WHERE COALESCE(m.conv, m.call_id) = ? ORDER BY m.id`, k);
+    if (!rows.length) throw new HttpError(404, 'השיחה לא נמצאה');
+    const resumed = await first(env, `SELECT from_conv FROM ai_resumes WHERE conv = ?`, k).catch(() => null);
+    const callId = String(k).replace(/#\d+$/, '');
+    const rings = await all(env, `SELECT status, what, summary, at, sent_at FROM ai_notify WHERE call_id = ? OR call_id = ? ORDER BY id`, k, callId).catch(() => []);
+    return json({ k, via: String(k).startsWith('mail:') ? 'email' : 'phone', rows, resumed_from: resumed?.from_conv || null, rings });
+  }],
+  // Tzintukim: who asked to be rung, what was sent, what failed; and (on request) who is on their list now.
+  ['GET', /^tzintuk$/, async (env) => {
+    const rows = await all(env, `SELECT n.*, p.name FROM ai_notify n LEFT JOIN ai_phones p ON p.phone = n.phone ORDER BY n.id DESC LIMIT 300`);
+    const phones = await all(env, `SELECT n.phone, MAX(p.name) AS name, COUNT(*) AS asked, SUM(n.status = 'sent') AS sent, SUM(n.status = 'failed') AS failed,
+      SUM(n.status = 'register') AS registering, MAX(n.at) AS last FROM ai_notify n LEFT JOIN ai_phones p ON p.phone = n.phone GROUP BY n.phone ORDER BY last DESC LIMIT 200`);
+    const aiPath = await aiExtension(env);
+    return json({ ai_ext: aiPath, has_token: !!(await yemotToken(env)), rows, phones: phones.map((x) => ({ ...x, register_path: registerPath(aiPath, x.phone) })) });
+  }],
+  ['GET', /^tzintuk\/registered$/, async (env, req, url, m, ctx) => {
+    const token = await yemotToken(env);
+    if (!token) throw new HttpError(400, 'לשלוחת ה-AI לא הוגדר טוקן של ימות המשיח');
+    const phones = (await all(env, `SELECT DISTINCT phone FROM ai_notify ORDER BY phone LIMIT 60`)).map((r) => r.phone);
+    const out = {};
+    await Promise.all(phones.map(async (p) => { out[p] = await isRegistered(token, p, ctx.fetchImpl).catch(() => null); }));
+    return json(out);
+  }],
+  ['POST', /^tzintuk\/test$/, async (env, req, url, m, ctx) => {
+    const phone = phoneParam((await body(req)).phone);
+    const token = await yemotToken(env);
+    if (!token) throw new HttpError(400, 'לשלוחת ה-AI לא הוגדר טוקן של ימות המשיח');
+    if (!(await isRegistered(token, phone, ctx.fetchImpl))) throw new HttpError(400, 'הטלפון לא רשום ברשימת הצינתוקים שלו, ולכן צינתוק לא יגיע אליו');
+    await sendTzintuk(token, phone, await aiExtension(env), ctx.fetchImpl, await tzintukCaller(env));
+    return json({ ok: true });
+  }],
+  // The tzintuk settings: the AI extension (learned from calls, may be corrected) and the caller ID, from the approved ones.
+  ['GET', /^tzintuk\/settings$/, async (env, req, url, m, ctx) => {
+    const token = await yemotToken(env);
+    let approved = null, error = null;
+    if (token) { try { approved = await approvedCallerIds(token, ctx.fetchImpl); } catch (e) { error = String(e?.message || e); } } else error = 'לשלוחת ה-AI לא הוגדר טוקן של ימות המשיח';
+    const aiPath = await aiExtension(env);
+    const ini = token && aiPath ? await readExtIni(token, aiPath, ctx.fetchImpl) : null;
+    // the extension is the AI's when its ext.ini sends the calls to this server (type=api, the ivr-ai address)
+    const ext = ini == null ? null : { type: (ini.match(/^type=(.*)$/m) || [])[1] || '', is_ai: /^type=api/m.test(ini) && /ivr-ai/.test(ini), title: (ini.match(/^title=(.*)$/m) || [])[1] || '' };
+    return json({ ai_ext: aiPath, ext, caller_id: await tzintukCaller(env), approved, error, system: token ? String(token).split(':')[0] : '' });
+  }],
+  ['PUT', /^tzintuk\/settings$/, async (env, req, url, m, ctx) => {
+    const b = await body(req);
+    if (b.ai_ext !== undefined) {
+      const p = String(b.ai_ext || '').replace(/^ivr2:/, '').replace(/^\/+|\/+$/g, '');
+      if (p && !/^[0-9A-Za-z_\-]+(\/[0-9A-Za-z_\-]+)*$/.test(p)) throw new HttpError(400, 'נתיב שלוחה לא תקין (למשל 5 או 5/2)');
+      await putSetting(env, 'ai_ext', p);
+    }
+    if (b.caller_id !== undefined) {
+      const c = String(b.caller_id || '').replace(/[^\d+]/g, '');
+      if (c) {
+        const a = await approvedCallerIds(await yemotToken(env), ctx.fetchImpl);
+        if (![a.main, ...a.secondary, ...a.callerIds].includes(c)) throw new HttpError(400, 'הזיהוי הזה לא מאושר במערכת להוצאת שיחות');
+      }
+      await putSetting(env, 'tzintuk_caller', c);
+    }
+    return json({ ok: true, ai_ext: await aiExtension(env), caller_id: await tzintukCaller(env) });
+  }],
+  ['DELETE', /^tzintuk\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_notify WHERE id = ?`, +m[1]); return json({ ok: true }); }],
   ['DELETE', /^messages\/(\d+)$/, async (env, req, url, m, ctx) => {
     const row = await first(env, `SELECT rec FROM ai_messages WHERE id = ?`, +m[1]);
     if (row?.rec) await remove(await yemotToken(env), row.rec, ctx.fetchImpl); // the recording too
@@ -391,6 +490,16 @@ const ROUTES = [
   // ---- messages to the admin (requests, missing abilities, faults)
   ['GET', /^reports$/, async (env, req, url) => json(await listReports(env, { status: ['open', 'done', 'all'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'open', limit: 200 }))],
   ['POST', /^reports\/(\d+)\/done$/, async (env, req, url, m) => json(await closeReport(env, +m[1], (await body(req)).note))],
+  ['GET', /^mail-guard$/, async (env) => json(await mailGuardList(env))],
+  ['POST', /^mail-guard\/block$/, async (env, req) => {
+    const b = await body(req);
+    const addr = String(b.addr || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr)) return json({ error: 'כתובת מייל לא תקינה' }, 400);
+    const hours = Number.isInteger(+b.hours) && +b.hours >= 1 && +b.hours <= 87600 ? +b.hours : (await getConfig(env)).mailBlockHours;
+    await blockMail(env, addr, hours);
+    return json({ ok: true });
+  }],
+  ['DELETE', /^mail-guard\/(.+)$/, async (env, req, url, m) => { await unblockMail(env, decodeURIComponent(m[1])); return json({ ok: true }); }],
   ['DELETE', /^reports\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_reports WHERE id = ?`, +m[1]); return json({ ok: true }); }],
   // ---- drafts waiting to be published
   ['GET', /^drafts$/, async (env) => json(await all(env, `SELECT d.*, s.name AS system, COALESCE(NULLIF(p.name, ''), q.name) AS client FROM ai_drafts d LEFT JOIN ai_systems s ON s.id = d.system_id LEFT JOIN ai_phones p ON p.phone = d.who LEFT JOIN ai_phones q ON (', ' || q.emails || ',') LIKE ('%, ' || d.who || ',%') ORDER BY d.id DESC LIMIT 100`))],

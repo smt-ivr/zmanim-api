@@ -26,9 +26,9 @@ function fakeGemini(sent = []) {
 
 const call = (env, params, fetchImpl) => handleIvr(new Request('https://x/talk?' + new URLSearchParams(params)), env, { fetchImpl }).then((r) => r.text());
 
-async function admin(env, method, path, body, token) {
+async function admin(env, method, path, body, token, fetchImpl) {
   const req = new Request('https://x/api/' + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
-  const res = await handleAdmin(req, env, path.split('?')[0], { fetchImpl: path === 'models' ? fakeModels : fakeGemini() });
+  const res = await handleAdmin(req, env, path.split('?')[0], { fetchImpl: fetchImpl || (path === 'models' ? fakeModels : fakeGemini()) });
   return { status: res.status, data: await res.json() };
 }
 const fakeModels = async () => new Response(JSON.stringify({ models: [
@@ -802,10 +802,45 @@ test('audio jobs: an e-mail from a linked address uploads, trims, splits and add
   } });
   assert.deepEqual(results.at(-1).published.map((x) => x.uploaded), ['/3/008', '/3/009', '/3/010']);
   assert.ok(y.files.has('/3/008.wav') && !y.files.has('/aiq/dr_1.wav'));
-  // an address that is not linked: nothing happens, no reply
+  // an address that is not linked and not verified: no AI, no reply
   const r2 = await handleEmail(env, { from: 'stranger@example.com', subject: 'x', text: 'x', attachments: [] }, { reply: async () => replies.push('no'), fetchImpl: f });
-  assert.equal(r2.status, 'ignored');
+  assert.equal(r2.status, 'unknown');
   assert.equal(replies.length, 2);
+});
+
+test('mail guard: an unknown address gets a fixed answer without the AI; a flood is blocked, told once, then silence', async () => {
+  const { env } = await setup();
+  const token = await loginToken(env);
+  const { handleEmail } = await import('../src/email.js');
+  let gemini = 0;
+  const f = async (url) => { if (String(url).includes('generativelanguage')) gemini++; return new Response('{}'); };
+  const replies = [];
+  const mail = (from, authOk = true) => handleEmail(env, { from, subject: 'שלום', text: 'מה נשמע', authOk, attachments: [] }, { reply: async (m) => replies.push(m), fetchImpl: f });
+  for (let i = 0; i < 5; i++) assert.equal((await mail('who@example.com')).status, 'unknown');
+  assert.equal(replies.length, 5);
+  assert.match(replies[0].html, /אינה רשומה/);
+  assert.doesNotMatch(replies[0].html, /המערכת:/);
+  assert.equal((await mail('who@example.com')).status, 'blocking'); // the sixth within the hour
+  assert.match(replies[5].html, /5 השעות הקרובות/);
+  assert.equal((await mail('who@example.com')).status, 'blocked');
+  assert.equal(replies.length, 6); // silence
+  assert.equal(gemini, 0); // never reached the AI
+  // a forged (unverified) From gets no answer at all
+  assert.equal((await mail('other@example.com', false)).status, 'unknown');
+  assert.equal(replies.length, 6);
+  // the admin page: the block and the unknown addresses; release, then the count starts again
+  const g = (await admin(env, 'GET', 'mail-guard', null, token)).data;
+  assert.deepEqual(g.blocks.map((b) => b.addr), ['who@example.com']);
+  assert.deepEqual(g.unknown.map((u) => u.addr).sort(), ['other@example.com', 'who@example.com']);
+  assert.equal((await admin(env, 'DELETE', 'mail-guard/' + encodeURIComponent('who@example.com'), null, token)).status, 200);
+  assert.equal((await mail('who@example.com')).status, 'unknown');
+  // a manual block, and the settings
+  assert.equal((await admin(env, 'POST', 'mail-guard/block', { addr: 'bad@example.com', hours: 2 }, token)).status, 200);
+  assert.equal((await mail('bad@example.com')).status, 'blocked');
+  assert.equal((await admin(env, 'PUT', 'config', { mailUnknown: 'silent', mailFloodMax: 0 }, token)).status, 200);
+  const n = replies.length;
+  for (let i = 0; i < 8; i++) assert.equal((await mail('new@example.com')).status, 'unknown');
+  assert.equal(replies.length, n); // silent, and no block without a limit
 });
 
 test('audio jobs by phone: a linked phone gets the file tools for its system; others do not', async () => {
@@ -1429,6 +1464,8 @@ test('tzintuk when ready: not on the list -> registration extension and back; th
     }
     if (action === 'UpdateExtension') { made.push(Object.fromEntries(u.searchParams)); return new Response('{"responseStatus":"OK"}'); }
     if (action === 'RunTzintuk') { rung.push(Object.fromEntries(u.searchParams)); return new Response('{"responseStatus":"OK","callsCount":1}'); }
+    if (action === 'GetApprovedCallerIDs') return new Response(JSON.stringify({ responseStatus: 'OK', call: { mainDid: '+97237000000', secondaryDids: ['+97237000001'], callerIds: [] } }));
+    if (action === 'GetTextFile') return new Response(JSON.stringify(u.searchParams.get('what') === 'ivr2:5/ext.ini' ? { responseStatus: 'OK', contents: 'type=api\napi_link=https://x/ivr-ai/ivr\ntitle=AI' } : { responseStatus: 'ERROR' }));
     return y.fetchImpl(url, opts);
   };
   await putSetting(env, 'yemot_token', 'own:pw');
@@ -1461,4 +1498,30 @@ test('tzintuk when ready: not on the list -> registration extension and back; th
   // already on the list: no registration, just waits
   step = { name: 'ring_me_when_ready', args: {} };
   assert.match(await call(env, { key, ApiPhone: P, ApiCallId: 't4', ApiExtension: '5', q1: 'תצנתק לי' }, f), /^read=/);
+  // the admin page: the extension is known and checked, the caller ID only from the approved ones, and used
+  const token = await loginToken(env);
+  const st = (await admin(env, 'GET', 'tzintuk/settings', null, token, yem)).data;
+  assert.equal(st.ai_ext, '5');
+  assert.equal(st.ext.is_ai, true);
+  assert.deepEqual([st.approved.main, st.approved.secondary], ['037000000', ['037000001']]);
+  assert.equal((await admin(env, 'PUT', 'tzintuk/settings', { caller_id: '0999999999' }, token, yem)).status, 400);
+  assert.equal((await admin(env, 'PUT', 'tzintuk/settings', { caller_id: '037000001' }, token, yem)).status, 200);
+  assert.equal((await admin(env, 'POST', 'tzintuk/test', { phone: P }, token, yem)).status, 200);
+  assert.equal(rung.at(-1).callerId, '037000001');
+  const tz = (await admin(env, 'GET', 'tzintuk', null, token, yem)).data;
+  assert.equal(tz.phones[0].phone, P);
+  assert.equal(tz.phones[0].register_path, '5/99/' + P);
+  assert.ok(tz.rows.some((x) => x.status === 'sent' && x.told === 1));
+  assert.deepEqual((await admin(env, 'GET', 'tzintuk/registered', null, token, yem)).data, { [P]: true });
+  // the conversations: grouped per call, with the thread in order and its tzintuk
+  const cv = (await admin(env, 'GET', 'conversations', null, token)).data;
+  assert.equal(cv.total, 2); // the calls with questions: t1 and t4
+  assert.ok(cv.rows.every((c) => c.via === 'phone'));
+  const t1 = cv.rows.find((c) => String(c.k).startsWith('t1'));
+  assert.equal(t1.title, 'תצנתק לי כשמוכן');
+  const th = (await admin(env, 'GET', 'conversations/thread?k=' + encodeURIComponent(t1.k), null, token)).data;
+  assert.ok(th.rows.length >= 1);
+  assert.ok(th.rings.length >= 1);
+  assert.equal((await admin(env, 'GET', 'conversations?via=email', null, token)).data.total, 0);
+  assert.equal((await admin(env, 'GET', 'conversations/clients', null, token)).data[0].phone, P);
 });
