@@ -16,6 +16,8 @@ export async function rememberExtension(env, apiExtension) {
   if (p && p !== (await getSetting(env, 'ai_ext'))) await putSetting(env, 'ai_ext', p);
 }
 export const aiExtension = async (env) => clean(await getSetting(env, 'ai_ext'));
+/** The caller ID the tzintuk goes out with ('' = the system's main number); one of the system's approved IDs. */
+export const tzintukCaller = async (env) => String((await getSetting(env, 'tzintuk_caller')) || '');
 export const registerPath = (aiPath, phone) => `${aiPath ? `${aiPath}/` : ''}99/${phone}`;
 
 async function api(cmd, params, fetchImpl) {
@@ -39,8 +41,8 @@ export async function ensureRegisterExtension(token, aiPath, phone, fetchImpl = 
 }
 
 /** Sends the free tzintuk; answering and pressing 1 brings the caller to the AI extension. */
-export async function sendTzintuk(token, phone, aiPath, fetchImpl = fetch) {
-  const d = await api('RunTzintuk', { token, phones: `tzl:${phone}`, TzintukTimeOut: '9', sayInfoOnAnswer: 'true', ...(aiPath ? { onAnswerTransferToFolder: `/${aiPath}/` } : {}) }, fetchImpl);
+export async function sendTzintuk(token, phone, aiPath, fetchImpl = fetch, callerId = '') {
+  const d = await api('RunTzintuk', { token, phones: `tzl:${phone}`, TzintukTimeOut: '9', sayInfoOnAnswer: 'true', ...(callerId ? { callerId } : {}), ...(aiPath ? { onAnswerTransferToFolder: `/${aiPath}/` } : {}) }, fetchImpl);
   if (d.responseStatus !== 'OK') throw new Error(`ימות המשיח: ${d.message || 'הצינתוק לא נשלח'}`);
   return d;
 }
@@ -73,7 +75,7 @@ export async function ringIfAsked(env, phone, summary, fetchImpl = fetch) {
   const rows = await all(env, `SELECT id FROM ai_notify WHERE phone = ? AND status = 'waiting' AND at > ?`, phone, nowSec() - WAIT_SEC);
   if (!rows.length) return false;
   try {
-    await sendTzintuk(await yemotToken(env), phone, await aiExtension(env), fetchImpl);
+    await sendTzintuk(await yemotToken(env), phone, await aiExtension(env), fetchImpl, await tzintukCaller(env));
     for (const r of rows) await run(env, `UPDATE ai_notify SET status = 'sent', summary = ?, sent_at = ? WHERE id = ?`, String(summary || '').slice(0, 300), nowSec(), r.id);
     return true;
   } catch (e) {
@@ -88,4 +90,19 @@ export async function untold(env, phone) {
   const rows = await all(env, `SELECT id, summary, sent_at FROM ai_notify WHERE phone = ? AND status = 'sent' AND told = 0 AND sent_at > ? ORDER BY id`, phone, nowSec() - 86400);
   if (rows.length) await run(env, `UPDATE ai_notify SET told = 1 WHERE phone = ? AND status = 'sent' AND told = 0`, phone);
   return rows;
+}
+
+const local = (n) => String(n || '').replace(/^\+972/, '0').replace(/^972/, '0');
+/** The system's approved caller IDs for calls (Yemot: GetApprovedCallerIDs), as local numbers. */
+export async function approvedCallerIds(token, fetchImpl = fetch) {
+  const d = await api('GetApprovedCallerIDs', { token }, fetchImpl);
+  if (d.responseStatus !== 'OK') throw new Error(`ימות המשיח: ${d.message || 'לא הצלחתי לטעון את הזיהויים המאושרים'}`);
+  const c = d.call || {};
+  return { main: local(c.mainDid), secondary: (c.secondaryDids || []).map(local), callerIds: (c.callerIds || []).map(local) };
+}
+
+/** The AI extension's ext.ini as it is in Yemot (to show that the path is right); null when it cannot be read. */
+export async function readExtIni(token, path, fetchImpl = fetch) {
+  const d = await api('GetTextFile', { token, what: `ivr2:${path ? `${path}/` : ''}ext.ini` }, fetchImpl).catch(() => ({}));
+  return d.responseStatus === 'OK' ? String(d.contents ?? '') : null;
 }

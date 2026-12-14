@@ -11,6 +11,7 @@ import { draftAudio } from './drafts.js';
 import { base64 } from './yemot.js';
 import { convKey, historyOf } from './memory.js';
 import { clientFiles } from './ivr.js';
+import { blockText, mailGuard } from './mailguard.js';
 
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -22,7 +23,7 @@ export function replyHtml(text, systemName) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #d7e6e8">
 <tr><td style="background:linear-gradient(135deg,#0f7a8a,#1795a8);padding:18px 22px;color:#fff;font-size:18px;font-weight:bold">&#10022; שיחה עם AI</td></tr>
 <tr><td style="padding:22px;font-size:15px;line-height:1.7;text-align:right">${body}</td></tr>
-<tr><td style="padding:12px 22px;background:#f5fafb;color:#5f7880;font-size:12px;text-align:right">תשובה אוטומטית לבקשה במייל · המערכת: ${esc(systemName)}</td></tr>
+<tr><td style="padding:12px 22px;background:#f5fafb;color:#5f7880;font-size:12px;text-align:right">תשובה אוטומטית לבקשה במייל${systemName ? ` · המערכת: ${esc(systemName)}` : ''}</td></tr>
 </table></td></tr></table></body></html>`;
 }
 
@@ -45,19 +46,32 @@ const keyOf = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.c
 export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch } = {}) {
   const from = String(parsed.from || '').trim().toLowerCase();
   await moveClients(env);
-  const client = await phoneOfEmail(env, from);
-  if (!client) return { status: 'ignored', detail: 'השולח לא משויך לאף לקוח' };
-  const phone = client.phone;
   const cfg = await getConfig(env);
-  const rules = await rulesOf(env, cfg, phone); // the same as the client's calls: instructions, topics, limits
-  const send = async (answer, files = []) => {
+  const client = await phoneOfEmail(env, from);
+  const send = async (answer, files = [], systemName = client?.name || client?.phone || '') => {
     if (!reply) return;
     const subject = /^re:/i.test(parsed.subject || '') ? parsed.subject : `Re: ${parsed.subject || 'הבקשה שלך'}`;
     const refs = [...(String(parsed.references || '').match(/<[^>]+>/g) || []), parsed.messageId].filter(Boolean).join(' ');
     const headers = parsed.messageId ? { 'In-Reply-To': parsed.messageId, References: refs } : undefined;
-    await reply({ to: from, subject, html: replyHtml(answer, client.name || phone), text: `${answer}\n\n--\nשיחה עם AI`, headers, ...(files.length ? { attachments: files } : {}) })
+    await reply({ to: from, subject, html: replyHtml(answer, systemName), text: `${answer}\n\n--\nשיחה עם AI`, headers, ...(files.length ? { attachments: files } : {}) })
       .catch((e) => console.error('[ivr-ai] mail reply', e?.message || e));
   };
+  if (!client) {
+    // not a client's address: a fixed answer (or none), never the AI, and a block for a flood
+    const state = await mailGuard(env, cfg, { addr: from, known: false, subject: parsed.subject });
+    const mayAnswer = cfg.mailUnknown === 'reply' && (!cfg.mailUnknownVerified || parsed.authOk === true);
+    if (state === 'blocked') return { status: 'blocked', detail: 'כתובת חסומה זמנית' };
+    if (state === 'blocking') { if (mayAnswer) await send(blockText(cfg), [], ''); return { status: 'blocking', detail: 'נחסם עכשיו' }; }
+    if (mayAnswer) await send(cfg.mailUnknownText, [], '');
+    return { status: 'unknown', detail: mayAnswer ? 'נענה שאינו רשום' : 'השולח לא משויך לאף לקוח' };
+  }
+  const phone = client.phone;
+  const rules = await rulesOf(env, cfg, phone); // the same as the client's calls: instructions, topics, limits
+  const guard = await mailGuard(env, cfg, { addr: from, known: true, subject: parsed.subject, counted: cfg.mailFloodScope === 'all' ? !(rules.admin && parsed.authOk === true) : parsed.authOk !== true });
+  // (with the limit for unknown addresses only, a client's address still counts when the mail is not proven to be
+  // from it: a forged From line must not get free answers)
+  if (guard === 'blocked') return { status: 'blocked', detail: phone };
+  if (guard === 'blocking') { await send(blockText(cfg)); return { status: 'blocking', detail: phone }; }
   if (!rules.allowed) { await send('אין הרשאה להשתמש בשירות.'); return { status: 'denied', detail: phone }; }
   if (rules.maxQ > 0 && (await usedQuestions(env, phone, rules)) >= rules.maxQ) { await send('הגעתם למכסת השאלות לתקופה הזו.'); return { status: 'limit', detail: phone }; }
   // the admin's tools by mail only when the mail is proven to come from that address

@@ -138,6 +138,10 @@ export const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'waiting',   -- register | waiting | sent | failed
     call_id TEXT, summary TEXT, told INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, sent_at INTEGER
   )`,
+  // Mail guard: every mail to the AI line (by address), and the addresses that sent too many and wait out a block.
+  `CREATE TABLE IF NOT EXISTS ai_mail_hits (id INTEGER PRIMARY KEY AUTOINCREMENT, addr TEXT NOT NULL, known INTEGER NOT NULL DEFAULT 0, subject TEXT, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS ai_mail_hits_addr ON ai_mail_hits (addr, at)`,
+  `CREATE TABLE IF NOT EXISTS ai_mail_blocks (addr TEXT PRIMARY KEY, until INTEGER NOT NULL, hits INTEGER NOT NULL DEFAULT 0, known INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ai_resumes (conv TEXT PRIMARY KEY, from_conv TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Music the AI made for a caller (uploaded to Yemot, played on request).
   `CREATE TABLE IF NOT EXISTS ai_media (
@@ -257,6 +261,16 @@ export const DEFAULTS = {
   holdMusic: 'custom',    // while waiting for the answer: off | default (the system's hold music) | custom (holdName)
   holdName: 'ztomao',     // a Yemot hold-music name (built-in: ztomao = צמאה, Vocal …, or one of the system's own)
   holdContinue: true,     // continue the music where it stopped, instead of from the start, on every question
+  // mail from an address that is not a client's: answered with a fixed text, never sent to the AI
+  mailUnknown: 'reply',   // reply = the fixed text | silent = no answer at all
+  mailUnknownVerified: true, // answer an unknown address only when the mail passed DKIM/DMARC (a forged From gets nothing)
+  mailUnknownText: 'כתובת המייל שלכם אינה רשומה בשירות "שיחה עם AI", ולכן הבקשה לא טופלה. לקבלת גישה פנו למנהל השירות.',
+  // too many mails from one address: a block, told once, then silence until it ends
+  mailFloodScope: 'unknown', // unknown = only addresses that are not a client's | all = clients too (never an admin)
+  mailFloodMax: 5,        // mails within the window (0 = no block)
+  mailFloodMin: 60,       // the window, in minutes
+  mailBlockHours: 5,
+  mailBlockText: 'התקבלו מכתובת זו פניות רבות בזמן קצר. כדי למנוע ניסיונות ושימוש לרעה, המערכת לא תענה למיילים מכתובת זו ב-{hours} השעות הקרובות.',
 };
 
 const int = (v, lo, hi, dflt) => (v !== '' && v !== null && Number.isInteger(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : dflt);
@@ -308,6 +322,14 @@ export function cleanConfig(c = {}, base = DEFAULTS) {
     holdMusic: ['off', 'default', 'custom'].includes(c.holdMusic) ? c.holdMusic : base.holdMusic,
     holdName: typeof c.holdName === 'string' ? c.holdName.replace(/[^\p{L}\p{N}_+\-]/gu, '').slice(0, 60) : base.holdName,
     holdContinue: bool(c.holdContinue, base.holdContinue),
+    mailUnknown: ['reply', 'silent'].includes(c.mailUnknown) ? c.mailUnknown : base.mailUnknown,
+    mailUnknownVerified: bool(c.mailUnknownVerified, base.mailUnknownVerified),
+    mailUnknownText: text(c.mailUnknownText, 1000, base.mailUnknownText) || DEFAULTS.mailUnknownText,
+    mailFloodScope: ['unknown', 'all'].includes(c.mailFloodScope) ? c.mailFloodScope : base.mailFloodScope,
+    mailFloodMax: int(c.mailFloodMax, 0, 1000, base.mailFloodMax),
+    mailFloodMin: int(c.mailFloodMin, 1, 10080, base.mailFloodMin),
+    mailBlockHours: int(c.mailBlockHours, 1, 720, base.mailBlockHours),
+    mailBlockText: text(c.mailBlockText, 1000, base.mailBlockText) || DEFAULTS.mailBlockText,
   };
 }
 
