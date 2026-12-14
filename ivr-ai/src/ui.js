@@ -58,6 +58,32 @@ a{color:var(--accent)}
 .nav button.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:650}
 .nav .count{font-size:11.5px;background:var(--line-2);color:var(--muted);border-radius:999px;padding:0 7px;line-height:18px}
 main{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--panel);border-inline-end:1px solid var(--line);display:flex;flex-direction:column;padding:14px 10px;gap:2px;z-index:20}
+.side .brand{margin:0 6px 12px;font-size:16.5px}
+.side-g{font-size:11.5px;font-weight:700;color:var(--muted);letter-spacing:.3px;padding:12px 12px 4px}
+.side-b{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;padding:9px 12px;border-radius:10px;color:var(--ink-2);cursor:pointer;font-weight:550;font-size:14.5px;text-align:start}
+.side-b:hover{background:var(--panel-2);color:var(--ink)}
+.side-b.on{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.side-b .badge{margin-inline-start:auto;font-size:11.5px;font-weight:700;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:999px;padding:0 6px;background:var(--danger);color:#fff}
+.side-b .badge.soft{background:var(--line-2);color:var(--muted)}
+.side-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line-2);display:flex;flex-direction:column;gap:2px}
+.content{min-width:0}
+.bar{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 85%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.bar-in{max-width:1180px;margin:0 auto;padding:12px 16px;display:flex;align-items:center;gap:10px}
+.bar h1{margin:0;font-size:19px;display:flex;align-items:center;gap:9px}
+.bar h1 svg{color:var(--accent)}
+.bar .menu-btn{display:none}
+.scrim{display:none}
+@media (max-width:900px){
+  .shell{grid-template-columns:1fr}
+  .side{position:fixed;inset-block:0;inset-inline-start:0;width:min(280px,84vw);transform:translateX(105%);transition:transform .2s ease;box-shadow:var(--shadow-lg)}
+  .shell.open .side{transform:none}
+  .shell.open .scrim{display:block;position:fixed;inset:0;background:rgba(12,15,30,.4);z-index:15}
+  .bar .menu-btn{display:inline-flex}
+  .bar-in{padding:10px 12px}
+  .bar h1{font-size:17px}
+}
 
 /* cards & stats */
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:16px}
@@ -180,6 +206,19 @@ dialog[open]{animation:pop .16s ease-out}
 .msg-q{font-weight:600;white-space:pre-wrap}
 .msg-a{color:var(--ink-2);white-space:pre-wrap;margin-top:4px}
 .msg-a.err{color:var(--danger)}
+.player{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);width:min(760px,calc(100vw - 20px));background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);padding:10px 14px;z-index:40;display:flex;flex-direction:column;gap:6px}
+.player-top{display:flex;align-items:center;gap:8px;min-width:0}
+.player-t{flex:1;min-width:0;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.player-t small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+.player .pp{width:40px;height:40px;border-radius:50%;background:var(--accent);border:0;color:var(--accent-ink);display:grid;place-items:center;cursor:pointer;flex:none}
+.player .pp svg{width:18px;height:18px;fill:currentColor;stroke:none}
+.player-seek{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;direction:ltr}
+.player-seek input{flex:1;accent-color:var(--accent);padding:0;border:0;height:18px;background:none}
+.player .spd{min-width:44px;font-variant-numeric:tabular-nums}
+body.has-player main{padding-bottom:130px}
+.answer-box{margin-top:8px;padding:9px 12px;border-inline-start:3px solid var(--ok);background:var(--ok-soft);border-radius:8px;white-space:pre-wrap;font-size:14px}
+.answer-box b{display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--ok);margin-bottom:3px}
+.reply-row{margin-top:8px}
 textarea{width:100%;resize:vertical;line-height:1.6}
 .section-t{font-weight:700;font-size:14px;margin:18px 0 10px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
 .section-t:first-child{margin-top:0}
@@ -262,6 +301,11 @@ const PATHS = {
   x: 'M6 6l12 12M18 6L6 18',
   bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
   back: 'M9 6l6 6-6 6',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  pause: 'M8 5h3v14H8zM13 5h3v14h-3z',
+  back10: 'M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4',
+  fwd10: 'M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4',
+  down: 'M12 4v11M7 10l5 5 5-5M5 20h14',
   reset: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5', alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
 };
 const ic = (n, extra = '') => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"' + extra + '><path d="' + PATHS[n] + '"/></svg>';
@@ -349,17 +393,17 @@ function renderLogin(msg = '') {
 
 // ------------------------------------------------------------------ shell
 const TABS = [
-  ['home', 'סקירה', 'home'],
-  ['messages', 'שיחות', 'chat'],
-  ['reports', 'פניות', 'alert'],
-  ['tzintuk', 'צינתוקים', 'bell'],
-  ['phones', 'לקוחות', 'users'],
-  ['groups', 'קבוצות', 'shield'],
-  ['rules', 'הגבלות והנחיות', 'shield'],
-  ['test', 'בדיקה', 'spark'],
-  ['audio', 'יצירת אודיו', 'chat'],
-  ['systems', 'מערכות וטיוטות', 'phone'],
-  ['setup', 'חיבור והגדרות', 'sliders'],
+  ['home', 'סקירה', 'home', 'פעילות'],
+  ['messages', 'שיחות', 'chat', 'פעילות'],
+  ['reports', 'פניות', 'alert', 'פעילות'],
+  ['tzintuk', 'צינתוקים', 'bell', 'פעילות'],
+  ['phones', 'לקוחות', 'users', 'לקוחות'],
+  ['groups', 'קבוצות', 'users', 'לקוחות'],
+  ['systems', 'מערכות וטיוטות', 'phone', 'לקוחות'],
+  ['rules', 'הגבלות והנחיות', 'shield', 'הגדרות'],
+  ['setup', 'חיבור והגדרות', 'sliders', 'הגדרות'],
+  ['test', 'בדיקה מהדפדפן', 'spark', 'כלים'],
+  ['audio', 'יצירת אודיו', 'send', 'כלים'],
 ];
 
 function render() {
@@ -370,18 +414,47 @@ function render() {
     return;
   }
   if (!token) return renderLogin();
-  $('#app').innerHTML = '<header class="top"><div class="top-in"><div class="brand"><div class="brand-mark">' + ic('spark') + '</div><div>שיחה עם AI<small>שלוחת Gemini בטלפון</small></div></div>' +
-    '<button class="btn ghost sm" id="out">' + ic('logout') + ' יציאה</button></div>' +
-    '<nav class="nav">' + TABS.map(([k, t, i]) => '<button data-tab="' + k + '">' + ic(i) + t + '</button>').join('') + '</nav></header><main id="main"></main>';
+  let group = '';
+  const nav = TABS.map(([k, t, i, g]) => {
+    const head = g !== group ? '<div class="side-g">' + g + '</div>' : '';
+    group = g;
+    return head + '<button class="side-b" data-tab="' + k + '">' + ic(i) + '<span>' + t + '</span><span class="badge" data-count="' + k + '" hidden></span></button>';
+  }).join('');
+  $('#app').innerHTML = '<div class="shell" id="shell"><aside class="side"><div class="brand"><div class="brand-mark">' + ic('spark') + '</div><div>שיחה עם AI<small>שלוחת Gemini בטלפון</small></div></div>' +
+    '<nav>' + nav + '</nav><div class="side-foot"><button class="side-b" id="out">' + ic('logout') + '<span>יציאה</span></button></div></aside>' +
+    '<div class="scrim" id="scrim"></div><div class="content"><div class="bar"><div class="bar-in"><button class="btn ghost icon menu-btn" id="menu" aria-label="תפריט">' + ic('menu') + '</button><h1 id="ptitle"></h1><span class="grow"></span><span id="pactions"></span></div></div>' +
+    '<main id="main"></main></div></div>';
   $('#out').onclick = logout;
-  $$('[data-tab]').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
+  $('#menu').onclick = () => $('#shell').classList.toggle('open');
+  $('#scrim').onclick = () => $('#shell').classList.remove('open');
+  $$('[data-tab]').forEach((b) => { b.onclick = () => { if (b.dataset.tab === 'messages' && state.tab === 'messages') state.conv = ''; showTab(b.dataset.tab); }; });
   showTab(state.tab);
+  refreshCounts();
+  clearInterval(render.timer);
+  render.timer = setInterval(refreshCounts, 60000);
+}
+
+/** The counters in the menu: open reports, failed tzintukim, blocked addresses. */
+async function refreshCounts() {
+  try {
+    const c = await api('counts');
+    const set = (k, n, soft) => { const el = $('[data-count="' + k + '"]'); if (!el) return; el.hidden = !n; el.textContent = n > 99 ? '99+' : n; el.classList.toggle('soft', !!soft); };
+    set('reports', c.reports_open);
+    set('tzintuk', c.tz_failed);
+    set('rules', c.mail_blocks, true);
+    set('messages', c.errors_today);
+  } catch (e) { /* the counters are only a help */ }
 }
 
 function showTab(tab) {
   if (!TABS.some((t) => t[0] === tab)) tab = 'home';
   state.tab = tab; store.set('ai_tab', tab);
   $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  const t = TABS.find((x) => x[0] === tab);
+  $('#ptitle').innerHTML = ic(t[2]) + esc(t[1]);
+  $('#pactions').innerHTML = '';
+  $('#shell').classList.remove('open');
+  window.scrollTo(0, 0);
   $('#main').innerHTML = '<div class="card"><div class="card-b"><div class="skel"></div><div class="skel" style="width:70%"></div></div></div>';
   ({ home: viewHome, messages: viewMessages, reports: viewReports, tzintuk: viewTzintuk, phones: viewPhones, groups: viewGroups, rules: viewRules, test: viewTest, audio: viewAudio, systems: viewSystems, setup: viewSetup })[tab]().catch(fail);
 }
@@ -397,31 +470,69 @@ function msgItem(m, { del = false } = {}) {
     '<div class="msg-q">' + esc(m.question) + '</div>' +
     (m.status === 'error' ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '<div class="msg-a">' + esc(m.answer) + '</div>') + '</div>';
 }
-/** Plays an audio file from the API (a recording or music). */
-async function playUrl(btn, path) {
-  if (wireMsgs.audio) { wireMsgs.audio.pause(); wireMsgs.audio = null; }
-  btn.disabled = true;
+// ------------------------------------------------------------------ the audio player (one, at the bottom)
+const player = { a: null, url: '', name: '' };
+const mmss = (t) => { t = Math.max(0, Math.floor(t || 0)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+function playerBar() {
+  let el = $('#player');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'player'; el.className = 'player'; el.hidden = true;
+  el.innerHTML = '<div class="player-top"><button class="pp" id="plPP" title="ניגון / השהיה">' + ic('send') + '</button>' +
+    '<button class="btn ghost icon sm" id="plB" title="10 שניות אחורה">' + ic('back10') + '</button><button class="btn ghost icon sm" id="plF" title="10 שניות קדימה">' + ic('fwd10') + '</button>' +
+    '<div class="player-t" id="plT"></div>' +
+    '<button class="btn ghost sm spd" id="plS" title="מהירות">1×</button>' +
+    '<a class="btn ghost icon sm" id="plD" title="הורדה">' + ic('down') + '</a>' +
+    '<button class="btn ghost icon sm" id="plX" title="סגירה">' + ic('x') + '</button></div>' +
+    '<div class="player-seek"><span id="plC">0:00</span><input type="range" id="plR" min="0" max="1000" value="0"><span id="plL">0:00</span></div>';
+  document.body.appendChild(el);
+  const a = new Audio();
+  player.a = a;
+  const icon = () => { $('#plPP').innerHTML = ic(a.paused ? 'send' : 'pause'); };
+  let dragging = false;
+  a.onplay = icon; a.onpause = icon; a.onended = icon;
+  a.ontimeupdate = () => { $('#plC').textContent = mmss(a.currentTime); if (!dragging && a.duration) $('#plR').value = Math.round(a.currentTime / a.duration * 1000); };
+  a.onloadedmetadata = () => { $('#plL').textContent = isFinite(a.duration) ? mmss(a.duration) : ''; };
+  $('#plPP').onclick = () => { a.paused ? a.play().catch(fail) : a.pause(); };
+  $('#plB').onclick = () => { a.currentTime = Math.max(0, a.currentTime - 10); };
+  $('#plF').onclick = () => { a.currentTime = Math.min(a.duration || 0, a.currentTime + 10); };
+  const R = $('#plR');
+  R.oninput = () => { dragging = true; if (a.duration) $('#plC').textContent = mmss(R.value / 1000 * a.duration); };
+  R.onchange = () => { if (a.duration) a.currentTime = R.value / 1000 * a.duration; dragging = false; };
+  const speeds = [1, 1.25, 1.5, 2, 0.75];
+  $('#plS').onclick = () => { const i = (speeds.indexOf(a.playbackRate) + 1) % speeds.length; a.playbackRate = speeds[i]; $('#plS').textContent = speeds[i] + '×'; };
+  $('#plX').onclick = () => { a.pause(); el.hidden = true; document.body.classList.remove('has-player'); };
+  document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !el.hidden && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); $('#plPP').click(); } });
+  return el;
+}
+/** Plays a blob in the player: title, a line under it, and the file name for the download. */
+function playBlob(blob, title, sub, name) {
+  const el = playerBar();
+  const a = player.a;
+  a.pause();
+  if (player.url) URL.revokeObjectURL(player.url);
+  player.url = URL.createObjectURL(blob);
+  a.src = player.url;
+  a.playbackRate = Number(($('#plS').textContent || '1').replace('×', '')) || 1;
+  $('#plT').innerHTML = esc(title || 'שמע') + (sub ? '<small>' + esc(sub) + '</small>' : '');
+  $('#plD').href = player.url; $('#plD').download = name || 'audio.wav';
+  $('#plR').value = 0; $('#plC').textContent = '0:00'; $('#plL').textContent = '';
+  el.hidden = false; document.body.classList.add('has-player');
+  a.play().catch(() => {});
+}
+/** Fetches an audio file from the API (a recording, music, a draft) and plays it in the player. */
+async function playUrl(btn, path, title, sub) {
+  if (btn) btn.disabled = true;
   try {
     const res = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token } });
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
-    const url = URL.createObjectURL(await res.blob());
-    const a = new Audio(url); wireMsgs.audio = a; a.onended = () => URL.revokeObjectURL(url); await a.play();
+    playBlob(await res.blob(), title, sub, path.replace(/\/audio$/, '').replace(/\//g, '-') + '.wav');
   } catch (e) { fail(e); }
-  btn.disabled = false;
+  if (btn) btn.disabled = false;
 }
 function wireMsgs(root, reload) {
   $$('[data-play]', root).forEach((b) => {
-    b.onclick = async () => {
-      if (wireMsgs.audio) { wireMsgs.audio.pause(); wireMsgs.audio = null; }
-      b.disabled = true;
-      try {
-        const res = await fetch(API + 'messages/' + b.dataset.play + '/audio', { headers: { Authorization: 'Bearer ' + token } });
-        if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
-        const url = URL.createObjectURL(await res.blob());
-        const a = new Audio(url); wireMsgs.audio = a; a.onended = () => URL.revokeObjectURL(url); await a.play();
-      } catch (e) { fail(e); }
-      b.disabled = false;
-    };
+    b.onclick = () => playUrl(b, 'messages/' + b.dataset.play + '/audio', 'הקלטת השאלה', b.dataset.ptitle || '');
   });
   $$('[data-phone]', root).forEach((b) => { b.onclick = () => openPhone(b.dataset.phone); });
   $$('[data-del]', root).forEach((b) => {
@@ -461,7 +572,7 @@ async function viewHome() {
       ({ pending: '<span class="chip warn">בהכנה</span>', ready: '<span class="chip ok">מוכן</span>', error: '<span class="chip danger">נכשל</span>' }[m.status] || '') + '<span class="grow"></span>' +
       (m.status === 'ready' ? '<button class="btn ghost sm" data-mplay="' + m.id + '">' + ic('send') + ' השמעה</button>' : '') + '</div>' +
       '<div class="msg-q">' + esc(m.prompt) + '</div>' + (m.error ? '<div class="msg-a err">' + esc(m.error) + '</div>' : '') + '</div>').join('') + '</div>');
-    $$('[data-mplay]').forEach((b) => { b.onclick = () => playUrl(b, 'media/' + b.dataset.mplay + '/audio'); });
+    $$('[data-mplay]').forEach((b) => { b.onclick = () => playUrl(b, 'media/' + b.dataset.mplay + '/audio', 'מוזיקה #' + b.dataset.mplay); });
   }
   $$('[data-go]').forEach((b) => { b.onclick = () => showTab(b.dataset.go); });
   wireMsgs($('#main'), viewHome);
@@ -521,7 +632,7 @@ async function viewThread(k) {
     day = d;
     return sep + '<div class="bubble q">' + esc(m.question) + '<div class="turn-tools meta"><span>' + fmtDate(m.at).split(',')[1] + '</span>' +
       (m.speaker ? '<span>· ' + esc(m.speaker) + '</span>' : '') + (m.hidden ? '<span>· נמחקה מהזיכרון</span>' : '') + '<span class="grow"></span>' +
-      (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '">' + ic('send') + ' הקלטה</button>' : '') +
+      (m.rec ? '<button class="btn ghost sm" data-play="' + m.id + '" data-ptitle="' + esc(String(m.question).slice(0, 80)) + '">' + ic('send') + ' הקלטה</button>' : '') +
       '<button class="btn ghost icon sm" data-del="' + m.id + '" title="מחיקה">' + ic('trash') + '</button></div></div>' +
       (m.status === 'error' ? '<div class="bubble e">' + esc(m.error || 'תקלה') + '</div>'
         : '<div class="bubble a">' + esc(m.answer) + '<span class="meta">' + (m.ms ? (m.ms / 1000).toFixed(1) + ' שנ׳ · ' : '') + (m.tokens ? num(m.tokens) + ' טוקנים' : '') + '</span></div>');
@@ -742,13 +853,30 @@ async function viewReports() {
     (rows.length ? rows.map((r) => '<div class="msg"><div class="msg-h"><span class="chip ' + (KIND[r.kind] || ['', ''])[1] + '">' + (KIND[r.kind] || [r.kind])[0] + '</span>' +
       (r.phone ? '<button class="link" data-phone="' + esc(r.phone) + '">' + phoneLabel(r.phone, r.name) + '</button>' : '') + '<span>' + fmtDate(r.at) + '</span><span class="chip">' + (r.via === 'email' ? 'מייל' : 'טלפון') + '</span>' +
       (r.status === 'done' ? '<span class="chip ok">טופל</span>' : '') + '<span class="grow"></span>' +
+      '<button class="btn sm" data-ranswer="' + r.id + '">' + ic('chat') + (r.answer ? ' תשובה חדשה' : ' מענה למשתמש') + '</button>' +
       (r.status === 'open' ? '<button class="btn sm" data-rdone="' + r.id + '">' + ic('check') + ' טופל</button>' : '') +
       '<button class="btn ghost icon sm" data-rdel="' + r.id + '" title="מחיקה">' + ic('trash') + '</button></div>' +
       '<div class="msg-q">' + esc(r.subject) + '</div><div class="msg-a" style="white-space:pre-wrap">' + esc(r.details) + '</div>' +
       (r.context ? '<details style="margin-top:6px"><summary class="muted small">מהשיחה</summary><div class="small" style="white-space:pre-wrap">' + esc(r.context) + '</div></details>' : '') +
-      (r.note ? '<div class="muted small">הערה: ' + esc(r.note) + '</div>' : '') + '</div>').join('')
+      (r.note ? '<div class="muted small">הערה: ' + esc(r.note) + '</div>' : '') +
+      (r.answer ? '<div class="answer-box"><b>' + ic('send', ' style="width:13px;height:13px"') + ' התשובה שנשלחה ' + ago(r.answer_at) + (r.told ? ' · המשתמש קיבל אותה' : ' · ישמע בשיחה הבאה') + '</b>' + esc(r.answer) + '</div>' : '') +
+      '<div class="reply-row" data-rbox="' + r.id + '" hidden><textarea rows="3" maxlength="4000" placeholder="התשובה למשתמש. תישלח אליו במייל, ואם פנה בטלפון ישמע אותה בפתיחת השיחה הבאה">' + esc(r.answer || '') + '</textarea>' +
+      '<div class="row" style="gap:8px;margin-top:6px"><button class="btn primary sm" data-rsend="' + r.id + '">' + ic('send') + ' שליחה וסימון כטופל</button><button class="btn ghost sm" data-rcancel="' + r.id + '">ביטול</button></div></div>' +
+      '</div>').join('')
       : '<div class="empty">' + ic('alert') + (filter === 'open' ? 'אין פניות פתוחות' : 'אין פניות') + '</div>') + '</div>';
   $$('[data-rf]', main).forEach((b) => { b.onclick = () => { state.rfilter = b.dataset.rf; viewReports().catch(fail); }; });
+  $$('[data-ranswer]', main).forEach((b) => { b.onclick = () => { const box = $('[data-rbox="' + b.dataset.ranswer + '"]', main); box.hidden = !box.hidden; if (!box.hidden) $('textarea', box).focus(); }; });
+  $$('[data-rcancel]', main).forEach((b) => { b.onclick = () => { $('[data-rbox="' + b.dataset.rcancel + '"]', main).hidden = true; }; });
+  $$('[data-rsend]', main).forEach((b) => { b.onclick = async () => {
+    const answer = $('textarea', $('[data-rbox="' + b.dataset.rsend + '"]', main)).value.trim();
+    if (!answer) return toast('כתבו תשובה');
+    b.disabled = true;
+    try {
+      const r = await api('reports/' + b.dataset.rsend + '/answer', { method: 'POST', body: { answer: answer } });
+      toast(r.mailed_to.length ? 'נשלח במייל' + (r.will_hear_next_call ? ', וישמע גם בשיחה הבאה' : '') : 'נשמר. ישמע בשיחה הבאה');
+      viewReports().catch(fail); refreshCounts();
+    } catch (e) { fail(e); b.disabled = false; }
+  }; });
   $$('[data-rdone]', main).forEach((b) => { b.onclick = async () => { try { await api('reports/' + b.dataset.rdone + '/done', { method: 'POST', body: {} }); toast('סומן כטופל'); viewReports().catch(fail); } catch (e) { fail(e); } }; });
   $$('[data-rdel]', main).forEach((b) => { b.onclick = async () => {
     if (!(await ask({ title: 'מחיקת הפנייה', text: 'הפנייה תימחק לגמרי.', ok: 'מחיקה', danger: true }))) return;
@@ -1008,13 +1136,13 @@ async function viewAudio() {
       const url = URL.createObjectURL(blob);
       const up = res.headers.get('X-Yemot-Path');
       const used = voices.find((v) => v.name === res.headers.get('X-Voice'));
-      $('#aout').innerHTML = '<audio controls src="' + url + '" style="width:100%"></audio>' +
-        '<div class="row" style="margin-top:8px"><a class="btn" href="' + url + '" download="audio.wav">' + ic('copy') + ' הורדה</a>' +
+      $('#aout').innerHTML = '<div class="row" style="margin-top:8px"><button class="btn primary" id="aplay">' + ic('send') + ' השמעה</button><a class="btn" href="' + url + '" download="audio.wav">' + ic('down') + ' הורדה</a>' +
         (up ? '<span class="chip ok">' + ic('check', ' style="width:12px;height:12px"') + ' הועלה לימות המשיח: ' + esc(decodeURIComponent(up)) + '</span>' : '') +
         (used ? '<span class="chip">' + esc(used.name + ' · ' + used.gender + ', ' + used.sound) + '</span>' : '') +
         '<span class="muted small">' + ((Date.now() - t0) / 1000).toFixed(1) + ' שנ׳</span></div>';
       $('#astate').textContent = '';
-      $('#aout audio').play().catch(() => {});
+      $('#aplay').onclick = () => playBlob(blob, 'האודיו שנוצר', prompt.slice(0, 80), 'audio.wav');
+      playBlob(blob, 'האודיו שנוצר', prompt.slice(0, 80), 'audio.wav');
     } catch (e) { $('#astate').textContent = ''; fail(e); }
     btn.disabled = false;
   };
@@ -1058,7 +1186,7 @@ async function viewSystems() {
 
   $('#adds').onclick = () => openSystem(null);
   $$('[data-s]', main).forEach((tr) => { tr.onclick = () => openSystem(systems.find((x) => x.id === +tr.dataset.s)); });
-  $$('[data-dplay]', main).forEach((b) => { b.onclick = () => playUrl(b, 'drafts/' + b.dataset.dplay + '/audio'); });
+  $$('[data-dplay]', main).forEach((b) => { b.onclick = () => playUrl(b, 'drafts/' + b.dataset.dplay + '/audio', 'טיוטה ' + b.dataset.dplay); });
   $$('[data-ddel]', main).forEach((b) => { b.onclick = async () => {
     if (!(await ask({ title: 'ביטול הטיוטה', text: 'הטיוטה לא תעלה למערכת ותימחק.', ok: 'ביטול הטיוטה', danger: true }))) return;
     try { await api('drafts/' + b.dataset.ddel, { method: 'DELETE' }); toast('בוטלה'); viewSystems().catch(fail); } catch (e) { fail(e); }
@@ -1218,8 +1346,7 @@ async function viewSetup() {
       const res = await fetch(API + 'voice-test', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ttsVoice: $('#tv').value, ttsModel: $('[name=ttsModel]').value.trim(), text: 'שלום, כך תישמע התשובה בטלפון. אפשר לשאול אותי כל שאלה.' }) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'שגיאה');
-      const url = URL.createObjectURL(await res.blob());
-      const a = new Audio(url); a.onended = () => URL.revokeObjectURL(url); await a.play();
+      playBlob(await res.blob(), 'בדיקת קול', $('#tv').value, 'voice-test.wav');
     } catch (err) { fail(err); }
     btn.disabled = false;
   };

@@ -222,7 +222,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music', 'report_to_admin', 'send_file_email', 'ring_me_when_ready']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music', 'report_to_admin', 'send_file_email', 'my_reports', 'ring_me_when_ready']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -1423,7 +1423,10 @@ test('reports to the admin: kept, mailed with details once a day, listed by phon
   assert.match(await call(env, { key, ApiPhone: '0505552222', ApiCallId: 'r1', q1: 'תגיד לשימי שחסר' }, f), /העברתי/);
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, 'boss@example.com');
-  assert.match(mails[0].subject, /יכולת חסרה.*אין הגברת עוצמה/);
+  assert.equal(mails[0].subject, 'פנייה #1: אין הגברת עוצמה');
+  assert.match(mails[0].html, /יכולת חסרה/);
+  assert.match(mails[0].html, /dir="rtl" align="right"/); // right to left even where the client drops <body dir>
+  assert.match(mails[0].html, /השיבו למייל הזה/);
   assert.match(mails[0].html, /דן/);
   assert.match(mails[0].text, /שלוחה 1\/1/);
   step = { name: 'report_to_admin', args: { kind: 'missing', subject: 'אין הגברת עוצמה', details: 'שוב' } };
@@ -1438,6 +1441,28 @@ test('reports to the admin: kept, mailed with details once a day, listed by phon
   assert.equal((await admin(env, 'GET', 'reports', null, token)).data.length, 1);
   await admin(env, 'POST', `reports/${list.reports[0].id}/done`, {}, token);
   assert.equal((await admin(env, 'GET', 'reports', null, token)).data.length, 0);
+  // the admin answers the report's mail: the AI gets the report and the admin's words (not the quoted mail),
+  // writes the answer to the client and sends it; the client gets it by mail, and hears it in the next call
+  const { handleEmail } = await import('../src/email.js');
+  let seen = null;
+  const f2 = async (url, opts) => {
+    if (String(url).includes('generativelanguage') && !seen) { const b = JSON.parse(opts.body); seen = { sys: b.systemInstruction.parts[0].text, q: b.contents.at(-1).parts[0].text }; }
+    return f(url, opts);
+  };
+  step = { name: 'close_report', args: { id: 1, answer: 'הוספנו אפשרות להגביר את העוצמה. נסה שוב בבקשה.' } };
+  const rr = await handleEmail(env, { from: 'boss@example.com', subject: 'Re: פנייה #1: אין הגברת עוצמה', text: 'תגיד לו שהוספנו, שינסה שוב\n\nOn Mon, Dec 14 ai wrote:\n> ישן', authOk: true, attachments: [] }, { reply: async (m) => mails.push(m), fetchImpl: f2 });
+  assert.equal(rr.status, 'done');
+  assert.match(seen.sys, /תשובה של המנהל לפנייה #1/);
+  assert.match(seen.sys, /דן ביקש להגביר/);
+  assert.doesNotMatch(seen.q, /ישן/);
+  assert.ok(mails.some((m) => m.to === 'dan@example.com' && /הוספנו אפשרות להגביר/.test(m.html)));
+  assert.equal(mails.at(-1).to, 'boss@example.com'); // what was done, to the admin
+  assert.match(await call(env, { key, ApiPhone: '0505552222', ApiCallId: 'r3' }, f), /שימי ענה לפנייה שלכם בנושא אין הגברת עוצמה/);
+  assert.doesNotMatch(await call(env, { key, ApiPhone: '0505552222', ApiCallId: 'r4' }, f), /ענה לפנייה/); // once
+  // a forged reply (not verified) is not taken as the admin's
+  seen = null;
+  await handleEmail(env, { from: 'boss@example.com', subject: 'Re: פנייה #1: x', text: 'y', authOk: false, attachments: [] }, { reply: async (m) => mails.push(m), fetchImpl: f2 });
+  assert.doesNotMatch(seen.sys, /תשובה של המנהל לפנייה/);
   // "send me the file by mail": to the client's address, attached
   const { systemsFor } = await import('../src/files.js');
   const fns = callFunctions(env, { cfg: { webSearch: false, musicEnabled: false }, phone: '0505552222', emails: ['dan@example.com'], systems: await systemsFor(env, { phone: '0505552222' }), fetchImpl: y.fetchImpl });

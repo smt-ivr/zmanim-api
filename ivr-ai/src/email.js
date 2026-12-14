@@ -3,7 +3,7 @@
 // call. Each mail thread is one conversation (its history is the thread's earlier mails). Audio attachments are
 // kept as the client's takes, so they are there by phone too. The admin's address (of an admin phone) gets the
 // admin tools, only when the mail passed the sender checks (DKIM/DMARC), since a From line alone can be forged.
-import { geminiKey, getConfig, listOf, moveClients, nowSec, phoneOfEmail, rulesOf, run, usedQuestions } from './data.js';
+import { first, geminiKey, getConfig, listOf, moveClients, nowSec, phoneOfEmail, rulesOf, run, usedQuestions } from './data.js';
 import { aboutTheService, ask, nowText, offTopicText, onTopic } from './gemini.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { saveMailTakes, systemsFor } from './files.js';
@@ -12,19 +12,13 @@ import { base64 } from './yemot.js';
 import { convKey, historyOf } from './memory.js';
 import { clientFiles } from './ivr.js';
 import { blockText, mailGuard } from './mailguard.js';
+import { cardHtml, replyText, reportIdOf, untoldAnswers } from './reports.js';
+import { untold } from './tzintuk.js';
 
-const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-/** The AI line's own mail design: a small card, right to left. */
+/** The AI line's own mail design (the shared card: right to left even where the mail client drops <body dir>). */
 export function replyHtml(text, systemName) {
-  const body = String(text).split(/\n{2,}/).map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
-  return `<!doctype html><html lang="he" dir="rtl"><body style="margin:0;background:#eef4f5;font-family:Arial,'Noto Sans Hebrew',sans-serif;color:#13232a">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #d7e6e8">
-<tr><td style="background:linear-gradient(135deg,#0f7a8a,#1795a8);padding:18px 22px;color:#fff;font-size:18px;font-weight:bold">&#10022; שיחה עם AI</td></tr>
-<tr><td style="padding:22px;font-size:15px;line-height:1.7;text-align:right">${body}</td></tr>
-<tr><td style="padding:12px 22px;background:#f5fafb;color:#5f7880;font-size:12px;text-align:right">תשובה אוטומטית לבקשה במייל${systemName ? ` · המערכת: ${esc(systemName)}` : ''}</td></tr>
-</table></td></tr></table></body></html>`;
+  return cardHtml('שיחה עם AI', [], text, { footer: `תשובה אוטומטית לבקשה במייל${systemName ? ` · המערכת: ${systemName}` : ''}` });
 }
 
 const AUDIO = /^audio\/|application\/ogg|video\/(mp4|3gpp)/i;
@@ -37,6 +31,24 @@ function threadOf(p) {
   return refs[0] || String(p.inReplyTo || '').trim() || String(p.messageId || '').trim() || `mail-${Date.now()}`;
 }
 const keyOf = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36); };
+
+/** For the AI: the admin's mail is an answer to this report. */
+function reportReplyNote(r, cfg) {
+  return [
+    `המייל הזה הוא תשובה של המנהל לפנייה #${r.id} (${r.status === 'done' ? 'כבר סומנה כטופלה' : 'פתוחה'}${r.answer ? `, כבר נענתה: "${r.answer}"` : ''}).`,
+    `הפנייה: מאת ${[r.name, r.phone].filter(Boolean).join(' ')} (${r.via === 'email' ? 'במייל' : 'בטלפון'}). נושא: ${r.subject}\nפירוט: ${r.details}${r.context ? `\nמהשיחה:\n${r.context}` : ''}`,
+    `מה לעשות: הבן מה המנהל כתב. אם הוא ביקש לבצע משהו (הרשאה, מערכת, הגבלה, הגדרה למשתמש הזה), בצע בכלים. אם יש בדבריו מסר למשתמש, נסח אותו כתשובה ברורה, מכובדת וקצרה בגוף שני, בשם ${cfg.adminName || 'המנהל'}, בלי להמציא ובלי להוסיף הבטחות, ושלח עם close_report (id=${r.id}, answer). אם המנהל רק אישר שטופל, close_report בלי answer. אם לא ברור מה לענות למשתמש, אל תשלח לו: כתוב למנהל מה לא ברור.`,
+    'אחר כך כתוב למנהל בקצרה מה עשית: מה בוצע, ומה נשלח למשתמש (ציטוט התשובה) ואיך הוא יקבל אותה.',
+  ].join('\n');
+}
+
+/** What happened since the client last talked (a tzintuk sent, an answer from the admin): for the AI to say first. */
+async function news(env, phone, cfg) {
+  const out = [];
+  for (const t of await untold(env, phone, 'email').catch(() => [])) out.push(`נשלח לו צינתוק (${t.summary}) והוא עוד לא שמע על זה: אמור לו בקצרה בתחילת התשובה שהעבודה הסתיימת ושצנתקת לו.`);
+  for (const a of await untoldAnswers(env, phone).catch(() => [])) out.push(`${cfg.adminName || 'המנהל'} ענה לפנייה שלו "${a.subject}": ${a.answer}\nמסור לו את התשובה בתחילת התשובה שלך.`);
+  return out;
+}
 
 /**
  * parsed: { from, subject, text, messageId, inReplyTo, references, authOk, attachments: [{ filename, mimeType, content }] }
@@ -72,6 +84,10 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   // from it: a forged From line must not get free answers)
   if (guard === 'blocked') return { status: 'blocked', detail: phone };
   if (guard === 'blocking') { await send(blockText(cfg)); return { status: 'blocking', detail: phone }; }
+  // the admin replied to a report's mail: the answer goes to the client, by the server (no AI)
+  // the admin answers a report's mail: the server finds the report and proves the sender; the AI does the rest
+  const rid = reportIdOf(parsed.subject);
+  const answering = rid && rules.admin && parsed.authOk === true ? await first(env, `SELECT * FROM ai_reports WHERE id = ?`, rid).catch(() => null) : null;
   if (!rules.allowed) { await send('אין הרשאה להשתמש בשירות.'); return { status: 'denied', detail: phone }; }
   if (rules.maxQ > 0 && (await usedQuestions(env, phone, rules)) >= rules.maxQ) { await send('הגעתם למכסת השאלות לתקופה הזו.'); return { status: 'limit', detail: phone }; }
   // the admin's tools by mail only when the mail is proven to come from that address
@@ -89,7 +105,7 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   const history = cfg.history ? await historyOf(env, phone, conv) : [];
   const request = [
     `נושא: ${parsed.subject || ''}`,
-    `תוכן:\n${String(parsed.text || '').replace(/\n>.*$/gs, '').slice(0, 4000)}`,
+    `תוכן:\n${(answering ? replyText(parsed.text) : String(parsed.text || '').replace(/\n>.*$/gs, '')).slice(0, 4000)}`,
     attachments.length
       ? `קבצים מצורפים:\n${attachments.map((a, i) => `attachment:${i + 1} = ${a.filename} (${Math.round(a.bytes.length / 1024)}KB)${takes[i] ? `, נשמר גם כ-take:${takes[i]}` : ''}`).join('\n')}`
       : 'אין קבצי שמע מצורפים.',
@@ -100,6 +116,7 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
   const info = [
     `פרטי הלקוח: ${client.name || ''} (טלפון ${phone}).${systems.length ? ` המערכות שלו: ${systems.map((x) => x.name).join(', ')}.` : ' אין לו מערכות משויכות.'}`,
     ...(await clientFiles(env, phone, { hasSystem: systems.length > 0 })),
+    ...(await news(env, phone, cfg)),
     adminUnproven ? 'המייל נשלח מהכתובת של המנהל, אבל לא אומת שהוא באמת ממנו, ולכן אין במייל הזה פעולות ניהול. אם מבקשים פעולת ניהול, אמור זאת.' : '',
   ].filter(Boolean).join('\n');
   let answer;
@@ -110,6 +127,7 @@ export async function handleEmail(env, parsed, { reply, ctx, fetchImpl = fetch }
       instructions: [
         nowText(),
         'זו בקשה שהגיעה במייל. בצע אותה בכלים, ואז כתוב תשובה ברורה למייל. טיוטה שנוצרה מצורפת למייל לשמיעה: כתוב לאן היא אמורה לעלות, אם היא תדרוס קובץ קיים, ושכדי להעלות צריך להשיב למייל באישור (ולדריסה, אישור מפורש לדריסה). אם המשתמש כבר אישר טיוטה בשרשור הזה, העלה אותה. אם חסר פרט (באיזו מערכת, לאיזו שלוחה), אל תנחש: כתוב מה חסר.',
+        answering ? reportReplyNote(answering, cfg) : '',
         rules.instructions, CALL_NOTE, fns.note, admin ? ADMIN_NOTE : userNote(cfg), info,
         priorityNote([rules.instructions, rules.topics && `מותר לדבר רק על: ${rules.topics}`].filter(Boolean).join('\n')),
       ].filter(Boolean).join('\n\n'),

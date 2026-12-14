@@ -6,7 +6,7 @@ import { readUrl, searchWeb, VOICES } from './gemini.js';
 import { browse, secretsOf } from './web.js';
 import { browserStep, hasBrowser } from './browser.js';
 import { cleanFolder, isLong, logFailedJob, playableFile, recentJobs, runJob, source as audioOf } from './files.js';
-import { closeReport, report, reportsForAdmin, sendMail, cardHtml } from './reports.js';
+import { answerReport, closeReport, myReports, report, reportsForAdmin, sendMail, cardHtml } from './reports.js';
 import { encodeWav } from './wav.js';
 import { askToRing, ringIfAsked } from './tzintuk.js';
 import { base64 } from './yemot.js';
@@ -379,10 +379,11 @@ const EXTRA_DECLARATIONS = [
     }, required: ['type'] },
   },
 ];
+const MY_REPORTS_DECLARATION = { name: 'my_reports', description: 'הפניות שהמשתמש העביר למנהל: אם טופלו ומה המנהל ענה. רק כשהוא שואל על פנייה או על תשובה מהמנהל.', parameters: { type: 'OBJECT', properties: {} } };
 const RING_DECLARATION = { name: 'ring_me_when_ready', description: 'צינתוק (חינם) למתקשר כשעבודה ארוכה שרצה עכשיו ברקע מסתיימת (מוזיקת רקע, שיר). אם הוא עוד לא רשום לצינתוקים, הוא יועבר פעם אחת לרישום וחוזר לכאן.', parameters: { type: 'OBJECT', properties: { what: { type: 'STRING', description: 'על מה הצינתוק, בקצרה' } } } };
 const ADMIN_REPORT_DECLARATIONS = [
   { name: 'list_reports', description: 'הפניות הפתוחות שהשאירו משתמשים או שה-AI העביר (בקשות, יכולות חסרות, תקלות).', parameters: { type: 'OBJECT', properties: {} } },
-  { name: 'close_report', description: 'סימון פנייה כטופלה.', parameters: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, note: { type: 'STRING', description: 'הערה (לא חובה)' } }, required: ['id'] } },
+  { name: 'close_report', description: 'סימון פנייה כטופלה, ואפשר עם תשובה למשתמש (answer): היא נשלחת אליו במייל, ואם פנה בטלפון הוא ישמע אותה בפתיחת השיחה הבאה.', parameters: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, answer: { type: 'STRING', description: 'התשובה למשתמש, במילים של המנהל (לא חובה)' }, note: { type: 'STRING', description: 'הערה פנימית (לא חובה)' } }, required: ['id'] } },
 ];
 const reportNote = (cfg, mail) => [
   `report_to_admin: העברה ל${cfg.adminName || 'מנהל'} (במייל מפורט, וגם בממשק). השתמש בו כשהמשתמש מבקש להעביר משהו ("תגיד ל${cfg.adminName || 'מנהל'}", "תעביר להנהלה", "שיטפל בזה"), וגם בעצמך כשמשהו אמיתי חסר: המשתמש צריך יכולת שאין לך, או שכלי נכשל בתקלה (לא בגלל טעות של המשתמש או פרט חסר). לא על שיחה רגילה, לא על מה שאתה יכול לבצע, ולא על מה שאסור לפי ההנחיות. כתוב פירוט מלא ומדויק, ואחרי זה אמור למשתמש שהעברת.`,
@@ -452,7 +453,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
   const declarations0 = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (conv || !/_conversation/.test(d.name) || d.name === 'new_conversation') && (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
-  const declarations = [...declarations0, ...EXTRA_DECLARATIONS, ...(!mail && callId ? [RING_DECLARATION] : []), ...(admin ? ADMIN_REPORT_DECLARATIONS : [])]
+  const declarations = [...declarations0, ...EXTRA_DECLARATIONS, MY_REPORTS_DECLARATION, ...(!mail && callId ? [RING_DECLARATION] : []), ...(admin ? ADMIN_REPORT_DECLARATIONS : [])]
     .filter((d) => !mail || !['end_call', 'new_conversation', 'start_recording'].includes(d.name));
   return {
     state,
@@ -483,7 +484,11 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
         return { will_ring: true, note: 'אמור שכשזה יסתיים הוא יקבל צינתוק, ואפשר לנתק. כשיענה לצינתוק ויקיש 1 הוא יגיע לכאן.' };
       }
       if (admin && name === 'list_reports') return { reports: await reportsForAdmin(env) };
-      if (admin && name === 'close_report') return closeReport(env, args.id, args.note);
+      if (admin && name === 'close_report') {
+        if (args.note) await closeReport(env, args.id, args.note);
+        return args.answer ? answerReport(env, args.id, args.answer, phone) : closeReport(env, args.id, args.note);
+      }
+      if (name === 'my_reports') return { reports: await myReports(env, phone) };
       if (name === 'play_file' && args.type === 'draft') {
         if (!systems.length) throw new Error('אין מערכת משויכת לטלפון הזה');
         state.play = await draftForPlay(env, { systems, admin, who: phone }, args.id);
