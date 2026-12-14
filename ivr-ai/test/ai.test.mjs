@@ -222,7 +222,7 @@ test('web search is offered; an admin phone gets actions that change the setting
   // a regular phone: web search and hanging up only
   const b2 = [];
   await call(env, { key, ApiPhone: '0501212121', ApiCallId: 'r', q1: 'מה מזג האוויר' }, fakeGemini(b2));
-  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music', 'report_to_admin', 'send_file_email']);
+  assert.deepEqual(b2[0].body.tools[0].functionDeclarations.map((d) => d.name), ['read_url', 'web_search', 'end_call', 'new_conversation', 'list_conversations', 'resume_conversation', 'forget_conversation', 'list_my_files', 'play_file', 'create_music', 'report_to_admin', 'send_file_email', 'ring_me_when_ready']);
 });
 
 test('admin actions by name: add a user, then refer to her by name', async () => {
@@ -1411,4 +1411,54 @@ test('reports to the admin: kept, mailed with details once a day, listed by phon
   assert.equal(mails.at(-1).to, 'dan@example.com');
   assert.equal(mails.at(-1).attachments[0].filename, 'ext-3_007.wav');
   setMailer(null);
+});
+
+test('tzintuk when ready: not on the list -> registration extension and back; then rung when the job ends, and told next call', async () => {
+  globalThis.__wav = await import('../src/wav.js');
+  const { env, key } = await setup();
+  const y = fakeYemot();
+  const lists = new Map(); // list name -> phones
+  const made = [];
+  const rung = [];
+  const yem = async (url, opts) => {
+    const u = new URL(url);
+    const action = u.pathname.split('/').pop();
+    if (action === 'TzintukimListManagement') {
+      const l = lists.get(u.searchParams.get('TzintukimList'));
+      return new Response(JSON.stringify(l ? { responseStatus: 'OK', enteres: l.map((phone) => ({ phone })) } : { responseStatus: 'ERROR', message: 'no list' }));
+    }
+    if (action === 'UpdateExtension') { made.push(Object.fromEntries(u.searchParams)); return new Response('{"responseStatus":"OK"}'); }
+    if (action === 'RunTzintuk') { rung.push(Object.fromEntries(u.searchParams)); return new Response('{"responseStatus":"OK","callsCount":1}'); }
+    return y.fetchImpl(url, opts);
+  };
+  await putSetting(env, 'yemot_token', 'own:pw');
+  const P = '0505553333';
+  let step = null;
+  const f = async (url, opts) => {
+    if (!String(url).includes('generativelanguage')) return yem(url, opts);
+    const b = JSON.parse(opts.body);
+    const last = b.contents.at(-1).parts[0];
+    if (step && !last.functionResponse) { const s = step; step = null; return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: s }] } }] })); }
+    return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: last.functionResponse ? 'מעביר אותך לרישום.' : 'בסדר.' }] } }] }));
+  };
+  step = { name: 'ring_me_when_ready', args: { what: 'מוזיקת הרקע' } };
+  const r = await call(env, { key, ApiPhone: P, ApiCallId: 't1', ApiExtension: '5', q1: 'תצנתק לי כשמוכן' }, f);
+  assert.match(r, /go_to_folder=\/5\/99\/0505553333$/);
+  assert.deepEqual([made[0].path, made[0].type, made[0].list_tzintuk, made[0].tzintuk_end], ['ivr2:5/99/0505553333', 'tzintuk', P, '/5']);
+  // registered (pressed 1) and back: the same call goes on, told it worked
+  lists.set(P, [P]);
+  const back = await call(env, { key, ApiPhone: P, ApiCallId: 't1', ApiExtension: '5', q1: 'תצנתק לי כשמוכן' }, f);
+  assert.match(back, /נרשמתם לצינתוקים/);
+  assert.match(back, /read=.*=q2,/);
+  // the job ends: rung (free list of the phone), and the next call opens with it
+  const { ringIfAsked } = await import('../src/tzintuk.js');
+  assert.equal(await ringIfAsked(env, P, 'טיוטה 4 מוכנה', yem), true);
+  assert.equal(rung[0].phones, `tzl:${P}`);
+  assert.equal(rung[0].onAnswerTransferToFolder, '/5/');
+  assert.equal(await ringIfAsked(env, P, 'שוב', yem), false); // once per request
+  assert.match(await call(env, { key, ApiPhone: P, ApiCallId: 't2', ApiExtension: '5' }, f), /שלחתי לכם צינתוק.*טיוטה 4 מוכנה/);
+  assert.doesNotMatch(await call(env, { key, ApiPhone: P, ApiCallId: 't3', ApiExtension: '5' }, f), /שלחתי לכם צינתוק/);
+  // already on the list: no registration, just waits
+  step = { name: 'ring_me_when_ready', args: {} };
+  assert.match(await call(env, { key, ApiPhone: P, ApiCallId: 't4', ApiExtension: '5', q1: 'תצנתק לי' }, f), /^read=/);
 });
