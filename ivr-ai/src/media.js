@@ -4,6 +4,7 @@
 import { all, first, nowSec, rulesOf, run, todayStart, whoCounts } from './data.js';
 import { makeMusic } from './gemini.js';
 import { REC_FOLDER, upload, yemotToken } from './yemot.js';
+import { ringIfAsked } from './tzintuk.js';
 
 /** Without the extension, for playing (f-…). */
 const playPath = (p) => String(p).replace(/\.wav$/i, '');
@@ -69,9 +70,11 @@ export async function startMusic(env, { cfg, key, phone, admin, prompt, lyrics =
       const { bytes, mime } = await makeMusic({ key, cfg, prompt: text, lyrics: words, singer: voice, fetchImpl });
       const path = await upload(token, `${REC_FOLDER}/m_${id}`, bytes, fetchImpl, mime);
       await run(env, `UPDATE ai_media SET status = 'ready', path = ? WHERE id = ?`, path, id);
+      await ringIfAsked(env, phone, `קטע המוזיקה ${id} מוכן לשמיעה`, fetchImpl);
     } catch (e) {
       console.error('[ivr-ai] music', e?.message || e);
       await run(env, `UPDATE ai_media SET status = 'error', error = ? WHERE id = ?`, String(e?.message || e).slice(0, 300), id);
+      await ringIfAsked(env, phone, `יצירת קטע המוזיקה ${id} נכשלה`, fetchImpl);
     }
   })();
   if (ctx?.waitUntil) ctx.waitUntil(job); else await job;

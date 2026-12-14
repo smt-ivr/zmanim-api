@@ -8,6 +8,7 @@ import { browserStep, hasBrowser } from './browser.js';
 import { cleanFolder, isLong, logFailedJob, playableFile, recentJobs, runJob, source as audioOf } from './files.js';
 import { closeReport, report, reportsForAdmin, sendMail, cardHtml } from './reports.js';
 import { encodeWav } from './wav.js';
+import { askToRing, ringIfAsked } from './tzintuk.js';
 import { base64 } from './yemot.js';
 import { blockedBy, discardDrafts, draftForPlay, existing, folderInfo, fullPath, pendingDrafts, publishDrafts, rulesOfSystem } from './drafts.js';
 import { session, yemotToken } from './yemot.js';
@@ -308,7 +309,10 @@ export function fileTools(env, { systems = [], system = null, admin = false, pho
       if (name === 'audio_job') {
         // music made for the job takes about a minute: in a call it runs after the reply
         if (isLong(args) && via === 'phone' && waitCtx?.waitUntil) {
-          waitCtx.waitUntil(runJob(env, ctx, args).catch((e) => logFailedJob(env, ctx, args, e)));
+          // when it ends, a tzintuk to the caller if they asked for one
+          waitCtx.waitUntil(runJob(env, ctx, args)
+            .then((r) => ringIfAsked(env, who, `העבודה הסתיימה: ${r.drafts.map((d) => `טיוטה ${d.draft} ל-${d.target}`).join(', ')}, מחכה לשמיעה ולאישור`, fetchImpl))
+            .catch(async (e) => { await logFailedJob(env, ctx, args, e); await ringIfAsked(env, who, `העבודה נכשלה: ${e?.message || e}`, fetchImpl); }));
           return { started: true, note: 'העבודה רצה ברקע ותסתיים בעוד כדקה. אפשר לבדוק עם job_status' };
         }
         try { return { done: true, ...(await runJob(env, ctx, args)) }; } catch (e) { await logFailedJob(env, ctx, args, e); throw e; }
@@ -375,6 +379,7 @@ const EXTRA_DECLARATIONS = [
     }, required: ['type'] },
   },
 ];
+const RING_DECLARATION = { name: 'ring_me_when_ready', description: 'צינתוק (חינם) למתקשר כשעבודה ארוכה שרצה עכשיו ברקע מסתיימת (מוזיקת רקע, שיר). אם הוא עוד לא רשום לצינתוקים, הוא יועבר פעם אחת לרישום וחוזר לכאן.', parameters: { type: 'OBJECT', properties: { what: { type: 'STRING', description: 'על מה הצינתוק, בקצרה' } } } };
 const ADMIN_REPORT_DECLARATIONS = [
   { name: 'list_reports', description: 'הפניות הפתוחות שהשאירו משתמשים או שה-AI העביר (בקשות, יכולות חסרות, תקלות).', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'close_report', description: 'סימון פנייה כטופלה.', parameters: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, note: { type: 'STRING', description: 'הערה (לא חובה)' } }, required: ['id'] } },
@@ -383,7 +388,7 @@ const reportNote = (cfg, mail) => [
   `report_to_admin: העברה ל${cfg.adminName || 'מנהל'} (במייל מפורט, וגם בממשק). השתמש בו כשהמשתמש מבקש להעביר משהו ("תגיד ל${cfg.adminName || 'מנהל'}", "תעביר להנהלה", "שיטפל בזה"), וגם בעצמך כשמשהו אמיתי חסר: המשתמש צריך יכולת שאין לך, או שכלי נכשל בתקלה (לא בגלל טעות של המשתמש או פרט חסר). לא על שיחה רגילה, לא על מה שאתה יכול לבצע, ולא על מה שאסור לפי ההנחיות. כתוב פירוט מלא ומדויק, ואחרי זה אמור למשתמש שהעברת.`,
   mail
     ? 'זה מייל, ולא שיחת טלפון: זה אותו לקוח, עם אותן מערכות, הקלטות (take), טיוטות והנחיות כמו בטלפון, וכל פעולה שאפשר בטלפון אפשר גם כאן. play_file ו-send_file_email מצרפים את הקובץ לתשובה במייל. אין הקלטה במייל: כדי להקליט מצרפים קובץ שמע, או מתקשרים.'
-    : 'send_file_email: כשהמתקשר מבקש לקבל קובץ למייל ("תשלח לי את זה למייל"). הקבצים והטיוטות שהלקוח שלח במייל זמינים גם כאן (take), וגם הפוך.',
+    : 'send_file_email: כשהמתקשר מבקש לקבל קובץ למייל ("תשלח לי את זה למייל"). הקבצים והטיוטות שהלקוח שלח במייל זמינים גם כאן (take), וגם הפוך.\nring_me_when_ready: כשהמתקשר מבקש שתצלצל, תתקשר או תצנתק לו כשעבודה ארוכה (שרצה ברקע) מסתיימת. רק כשביקש, ורק כשיש עבודה שרצה ברקע.',
 ].join('\n');
 
 /**
@@ -447,7 +452,7 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
   const adm = admin ? adminFunctions(env, phone) : null;
   const real = canBrowse && hasBrowser(env);
   const declarations0 = [...(files ? files.declarations : []), ...(canBrowse ? [real ? REAL_BROWSER_DECLARATION : BROWSE_DECLARATION] : []), ...CALL_DECLARATIONS.filter((d) => (conv || !/_conversation/.test(d.name) || d.name === 'new_conversation') && (!['web_search', 'read_url'].includes(d.name) || (cfg.webSearch && !limited)) && (d.name !== 'create_music' || (cfg.musicEnabled && !limited))), ...(adm ? adm.declarations : [])];
-  const declarations = [...declarations0, ...EXTRA_DECLARATIONS, ...(admin ? ADMIN_REPORT_DECLARATIONS : [])]
+  const declarations = [...declarations0, ...EXTRA_DECLARATIONS, ...(!mail && callId ? [RING_DECLARATION] : []), ...(admin ? ADMIN_REPORT_DECLARATIONS : [])]
     .filter((d) => !mail || !['end_call', 'new_conversation', 'start_recording'].includes(d.name));
   return {
     state,
@@ -470,6 +475,12 @@ export function callFunctions(env, { cfg, key, admin, phone, ctx, callId = null,
           await sendMail(env, { to: addr, subject: `הקובץ שביקשת: ${f.filename}`, html: cardHtml('הקובץ שביקשת', [['קובץ', f.filename]], args.message || 'מצורף הקובץ שביקשת בשיחה.'), text: args.message || 'מצורף הקובץ שביקשת בשיחה.', attachments: [{ filename: f.filename, content: base64(f.bytes) }] });
         }
         return { sent_to: to.map((x) => x.replace(/^(.).*(@.*)$/, '$1…$2')) };
+      }
+      if (name === 'ring_me_when_ready') {
+        if (mail || !callId) throw new Error('צינתוק אפשר לבקש רק בשיחה');
+        const r = await askToRing(env, { phone, what: args.what, callId, fetchImpl });
+        if (r.register) { state.goTo = r.register; return { needs_registration: true, note: 'אמור בקצרה: כדי לקבל צינתוק צריך להירשם פעם אחת. מיד הוא יועבר לרישום, יקיש 1 להצטרפות, ויחזור לכאן אוטומטית. אחרי זה יקבל צינתוק כשהעבודה תסתיים.' }; }
+        return { will_ring: true, note: 'אמור שכשזה יסתיים הוא יקבל צינתוק, ואפשר לנתק. כשיענה לצינתוק ויקיש 1 הוא יגיע לכאן.' };
       }
       if (admin && name === 'list_reports') return { reports: await reportsForAdmin(env) };
       if (admin && name === 'close_report') return closeReport(env, args.id, args.note);

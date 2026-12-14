@@ -13,6 +13,7 @@ import { playCopy, recentTakes, saveTake, systemsFor } from './files.js';
 import { pendingDrafts } from './drafts.js';
 import { convKey, historyOf } from './memory.js';
 import { listReports } from './reports.js';
+import { afterRegister, rememberExtension, untold } from './tzintuk.js';
 import { listOf } from './data.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
@@ -108,6 +109,7 @@ export async function handleIvr(request, env, { fetchImpl = fetch, nowMs, ctx } 
     if (!phone) return reply(endCall([T.noPhone]));
     const rules = await rulesOf(env, cfg, phone);
     if (!rules.allowed) return reply(endCall([T.denied]));
+    if (p.ApiExtension) await rememberExtension(env, p.ApiExtension).catch(() => {}); // for tzintukim that ring later
     const c = { env, p, cfg, phone, rules, fetchImpl, ctx, nowMs: nowMs ?? Date.now(), callId: String(p.ApiCallId || `nocall-${phone}-${nowSec()}`) };
     c.conv = await getCall(env, c.callId);
     c.systems = await systemsFor(env, { phone }); // the systems of the caller's client: audio jobs and recordings
@@ -132,6 +134,11 @@ async function start(c) {
     return endCall([T.errorEnd]);
   }
   const lines = [cfg.greeting];
+  // back from registering to tzintukim, or a tzintuk sent since the last call: said first
+  const reg = await afterRegister(c.env, c.phone, c.fetchImpl).catch(() => null);
+  if (reg === true) lines.unshift('נרשמתם לצינתוקים. כשהעבודה תסתיים תקבלו צינתוק');
+  else if (reg === false) lines.unshift('ההרשמה לצינתוקים לא הושלמה, ולכן לא אוכל לצנתק לכם');
+  for (const t of await untold(c.env, c.phone).catch(() => [])) lines.unshift(`שלחתי לכם צינתוק: ${t.summary}`);
   if (rules.maxQ > 0) {
     const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
     if (used >= rules.maxQ) return endCall([limitLine(rules.per)]);
@@ -148,6 +155,17 @@ async function getCall(env, callId) {
 /** Answered questions in the current conversation of the call. */
 const callCount = async (env, c) =>
   (await first(env, `SELECT COUNT(*) AS n FROM ai_messages WHERE call_id = ? AND status = 'ok' AND id > ?`, c.callId, c.conv.from_id)).n;
+
+/**
+ * Sends the caller to another extension (registering to tzintukim) that brings them back here: the same
+ * conversation goes on, and the values Yemot sends again on the way back are ignored.
+ */
+async function leaveAndReturn(c, n, lines, path) {
+  await run(c.env, `INSERT INTO ai_calls (call_id, from_id, base, restart, at) VALUES (?, ?, ?, 1, ?)
+    ON CONFLICT(call_id) DO UPDATE SET base = excluded.base, restart = 1, at = excluded.at`, c.callId, c.conv.from_id || 0, n, nowSec());
+  const s = msg(lines);
+  return `${s ? `id_list_message=${s}&` : ''}go_to_folder=/${path}`;
+}
 
 /** Ends this conversation and starts a new one: "&" makes Yemot enter the extension again, in the same call. */
 async function newConversation(c, n, lines) {
@@ -188,7 +206,7 @@ async function onQuestion(c, { n, value }) {
     });
     const question = record ? r.question : value;
     const tokens = r.tokens + fns.state.tokens;
-    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, memory: fns.state.memory || fns.state.reported, hidden: fns.state.forgotCurrent, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
+    row = question ? { status: 'ok', question, answer: r.text, error: null, tokens, speaker: r.speaker || null, memory: fns.state.memory || fns.state.reported || !!fns.state.goTo, goTo: fns.state.goTo || null, hidden: fns.state.forgotCurrent, hangup: fns.state.hangup, newConversation: fns.state.newConversation, record: fns.state.record, play: fns.state.play } : { status: 'empty', question: '', answer: '', error: null, tokens };
     if (question && rules.topics && !row.hangup && !row.newConversation && !row.memory && !(rules.allowService && aboutTheService(question))) {
       // the technical topic limit: a separate check of the question and the answer; when it cannot tell, no answer
       let ok = false;
@@ -246,6 +264,8 @@ async function callerInfo(c) {
     next,
   ];
   lines.push(...(await clientFiles(env, phone, { callId: c.callId, hasSystem: !!c.system })));
+  const rings = await all(env, `SELECT status, what, summary, at FROM ai_notify WHERE phone = ? AND at > ? ORDER BY id DESC LIMIT 3`, phone, nowSec() - 3 * 3600);
+  if (rings.length) lines.push(`צינתוקים שביקש: ${rings.map((r) => `${hhmm(r.at)} ${{ waiting: 'ממתין לסיום העבודה', sent: `נשלח (${r.summary})`, register: 'ממתין להרשמה', failed: `לא נשלח (${r.summary || 'לא נרשם'})` }[r.status] || r.status}`).join(' | ')}.`);
   if (rules.admin) {
     const open = await listReports(env, { status: 'open', limit: 50 });
     if (open.length) lines.push(`יש ${open.length} פניות פתוחות למנהל (בקשות, יכולות חסרות או תקלות). אם הוא שואל אם השאירו לו משהו: list_reports.`);
@@ -321,6 +341,7 @@ async function after(c, n, row) {
   if (t.kind === 'hangup' || t.kind === 'end') return endCall(lines); // asked to, or a limit was reached: hang up
   if (t.kind === 'restart') return newConversation(c, n, lines);
   if (t.kind === 'record') return recordTake(c, lines, n + 1);
+  if (row.goTo) return leaveAndReturn(c, n, lines, row.goTo);
   return listen(c, lines, n + 1);
 }
 

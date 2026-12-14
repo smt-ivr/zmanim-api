@@ -132,6 +132,12 @@ export const SCHEMA = [
     kind TEXT NOT NULL DEFAULT 'request', subject TEXT NOT NULL, details TEXT NOT NULL, context TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open', mailed INTEGER NOT NULL DEFAULT 0, note TEXT, at INTEGER NOT NULL, done_at INTEGER
   )`,
+  // "Ring me when it is ready": a free tzintuk to the caller's own list when a long job finishes.
+  `CREATE TABLE IF NOT EXISTS ai_notify (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL, what TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'waiting',   -- register | waiting | sent | failed
+    call_id TEXT, summary TEXT, told INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, sent_at INTEGER
+  )`,
   `CREATE TABLE IF NOT EXISTS ai_resumes (conv TEXT PRIMARY KEY, from_conv TEXT NOT NULL, at INTEGER NOT NULL)`,
   // Music the AI made for a caller (uploaded to Yemot, played on request).
   `CREATE TABLE IF NOT EXISTS ai_media (
