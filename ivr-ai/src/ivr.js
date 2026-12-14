@@ -14,6 +14,7 @@ import { pendingDrafts } from './drafts.js';
 import { convKey, historyOf } from './memory.js';
 import { listReports } from './reports.js';
 import { afterRegister, rememberExtension, untold } from './tzintuk.js';
+import { untoldAnswers } from './reports.js';
 import { listOf } from './data.js';
 import { ADMIN_NOTE, CALL_NOTE, callFunctions, priorityNote, userNote } from './tools.js';
 import { base64, download, recName, REC_FOLDER, remove, upload, yemotToken } from './yemot.js';
@@ -139,6 +140,7 @@ async function start(c) {
   if (reg === true) lines.unshift('נרשמתם לצינתוקים. כשהעבודה תסתיים תקבלו צינתוק');
   else if (reg === false) lines.unshift('ההרשמה לצינתוקים לא הושלמה, ולכן לא אוכל לצנתק לכם');
   for (const t of await untold(c.env, c.phone).catch(() => [])) lines.unshift(`שלחתי לכם צינתוק: ${t.summary}`);
+  for (const a of await untoldAnswers(c.env, c.phone).catch(() => [])) lines.unshift(`${cfg.adminName || 'המנהל'} ענה לפנייה שלכם בנושא ${a.subject}: ${a.answer}`);
   if (rules.maxQ > 0) {
     const used = await usedQuestions(c.env, c.phone, rules, c.nowMs);
     if (used >= rules.maxQ) return endCall([limitLine(rules.per)]);
@@ -264,8 +266,11 @@ async function callerInfo(c) {
     next,
   ];
   lines.push(...(await clientFiles(env, phone, { callId: c.callId, hasSystem: !!c.system })));
-  const rings = await all(env, `SELECT status, what, summary, at FROM ai_notify WHERE phone = ? AND at > ? ORDER BY id DESC LIMIT 3`, phone, nowSec() - 3 * 3600);
-  if (rings.length) lines.push(`צינתוקים שביקש: ${rings.map((r) => `${hhmm(r.at)} ${{ waiting: 'ממתין לסיום העבודה', sent: `נשלח (${r.summary})`, register: 'ממתין להרשמה', failed: `לא נשלח (${r.summary || 'לא נרשם'})` }[r.status] || r.status}`).join(' | ')}.`);
+  const rings = await all(env, `SELECT status, what, summary, at, sent_at, told, told_via FROM ai_notify WHERE phone = ? AND at > ? ORDER BY id DESC LIMIT 3`, phone, nowSec() - 3 * 3600);
+  const toldNote = (r) => (r.told ? (r.told_via === 'email' ? ', והוא כבר קיבל על זה תשובה במייל' : ', והוא כבר שמע על זה בפתיחת שיחה') : '');
+  if (rings.length) lines.push(`צינתוקים שביקש (השרת מטפל בהם; אל תחזור עליהם אלא אם הוא שואל): ${rings.map((r) => `${hhmm(r.at)} ${{ waiting: `ממתין לסיום העבודה (${r.what || ''})`, sent: `נשלח ב-${hhmm(r.sent_at || r.at)} (${r.summary})${toldNote(r)}`, register: 'ממתין להרשמה', failed: `לא נשלח (${r.summary || 'לא נרשם'})` }[r.status] || r.status}`).join(' | ')}.`);
+  const answers = await all(env, `SELECT subject, answer FROM ai_reports WHERE phone = ? AND answer IS NOT NULL AND told = 1 AND answer_at > ? ORDER BY id DESC LIMIT 2`, phone, nowSec() - 86400).catch(() => []);
+  if (answers.length) lines.push(`תשובות מהמנהל שהוא שמע בפתיחה או קיבל במייל (לשאלות המשך): ${answers.map((a) => `"${a.subject}": ${a.answer}`).join(' | ')}`);
   if (rules.admin) {
     const open = await listReports(env, { status: 'open', limit: 50 });
     if (open.length) lines.push(`יש ${open.length} פניות פתוחות למנהל (בקשות, יכולות חסרות או תקלות). אם הוא שואל אם השאירו לו משהו: list_reports.`);

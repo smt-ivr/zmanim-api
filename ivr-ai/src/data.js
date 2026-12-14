@@ -175,6 +175,7 @@ export function init(env) {
       .then(() => Promise.all([
         'ai_messages ADD COLUMN rec TEXT', 'ai_messages ADD COLUMN speaker TEXT',
         'ai_phones ADD COLUMN group_id INTEGER', 'ai_phones ADD COLUMN music_per_day INTEGER', 'ai_calls ADD COLUMN take INTEGER', 'ai_systems ADD COLUMN rules TEXT', 'ai_clients ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN topics TEXT', 'ai_groups ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN instructions TEXT', 'ai_clients ADD COLUMN instr_mode TEXT', 'ai_clients ADD COLUMN topics TEXT', 'ai_clients ADD COLUMN say_remaining INTEGER', 'ai_clients ADD COLUMN allow_service INTEGER', 'ai_phones ADD COLUMN say_remaining INTEGER', 'ai_phones ADD COLUMN allow_service INTEGER', 'ai_phones ADD COLUMN system_ids TEXT', 'ai_phones ADD COLUMN emails TEXT', 'ai_messages ADD COLUMN conv TEXT', 'ai_messages ADD COLUMN hidden INTEGER',
+        'ai_reports ADD COLUMN answer TEXT', 'ai_reports ADD COLUMN answer_at INTEGER', 'ai_reports ADD COLUMN answer_by TEXT', 'ai_reports ADD COLUMN told INTEGER', 'ai_notify ADD COLUMN told_via TEXT',
       ].map((sql) => d.prepare(`ALTER TABLE ${sql}`).run().catch(() => {}))))
       .catch((e) => { ready.delete(d); throw e; }));
   }

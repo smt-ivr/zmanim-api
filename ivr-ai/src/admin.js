@@ -9,7 +9,7 @@ import { checkToken as checkYemot, download, remove, upload, yemotToken, YemotEr
 import { closeBrowser } from './browser.js';
 import { cleanRules, discardDrafts, draftAudio, publishDrafts } from './drafts.js';
 import { clientSystemIds } from './files.js';
-import { closeReport, listReports } from './reports.js';
+import { answerReport, closeReport, listReports } from './reports.js';
 import { blockMail, mailGuardList, unblockMail } from './mailguard.js';
 import { aiExtension, approvedCallerIds, readExtIni, isRegistered, registerPath, sendTzintuk, tzintukCaller } from './tzintuk.js';
 import { forgetJar } from './web.js';
@@ -489,7 +489,19 @@ const ROUTES = [
   ['DELETE', /^systems\/(\d+)$/, async (env, req, url, m) => { await run(env, `DELETE FROM ai_systems WHERE id = ?`, +m[1]); return json({ ok: true }); }],
   // ---- messages to the admin (requests, missing abilities, faults)
   ['GET', /^reports$/, async (env, req, url) => json(await listReports(env, { status: ['open', 'done', 'all'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'open', limit: 200 }))],
+  ['POST', /^reports\/(\d+)\/answer$/, async (env, req, url, m) => {
+    try { return json(await answerReport(env, +m[1], (await body(req)).answer, 'admin page')); } catch (e) { throw new HttpError(400, String(e?.message || e)); }
+  }],
   ['POST', /^reports\/(\d+)\/done$/, async (env, req, url, m) => json(await closeReport(env, +m[1], (await body(req)).note))],
+  ['GET', /^counts$/, async (env) => {
+    const n = async (sql, ...p) => (await first(env, sql, ...p).catch(() => null))?.n || 0;
+    return json({
+      reports_open: await n(`SELECT COUNT(*) AS n FROM ai_reports WHERE status = 'open'`),
+      tz_failed: await n(`SELECT COUNT(*) AS n FROM ai_notify WHERE status = 'failed' AND at > ?`, nowSec() - 7 * 86400),
+      mail_blocks: await n(`SELECT COUNT(*) AS n FROM ai_mail_blocks WHERE until > ?`, nowSec()),
+      errors_today: await n(`SELECT COUNT(*) AS n FROM ai_messages WHERE status = 'error' AND at >= ?`, todayStart()),
+    });
+  }],
   ['GET', /^mail-guard$/, async (env) => json(await mailGuardList(env))],
   ['POST', /^mail-guard\/block$/, async (env, req) => {
     const b = await body(req);

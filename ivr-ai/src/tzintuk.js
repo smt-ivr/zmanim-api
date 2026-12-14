@@ -86,9 +86,9 @@ export async function ringIfAsked(env, phone, summary, fetchImpl = fetch) {
 }
 
 /** Tzintukim sent and not told yet: said at the start of the next call (and marked told). */
-export async function untold(env, phone) {
+export async function untold(env, phone, via = 'call') {
   const rows = await all(env, `SELECT id, summary, sent_at FROM ai_notify WHERE phone = ? AND status = 'sent' AND told = 0 AND sent_at > ? ORDER BY id`, phone, nowSec() - 86400);
-  if (rows.length) await run(env, `UPDATE ai_notify SET told = 1 WHERE phone = ? AND status = 'sent' AND told = 0`, phone);
+  if (rows.length) await run(env, `UPDATE ai_notify SET told = 1, told_via = ? WHERE phone = ? AND status = 'sent' AND told = 0`, via, phone);
   return rows;
 }
 
